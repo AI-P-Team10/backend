@@ -1,0 +1,92 @@
+# AGENTS.md
+
+AI-P Team10 백엔드 저장소. 이 문서는 팀원과 AI 코딩 에이전트(Codex, Claude Code 등)가 함께 따르는 규칙이다.
+규칙을 바꿀 때는 이 파일만 수정한다. `CLAUDE.md`는 이 파일을 불러오기만 한다.
+
+## 기술 스택
+- Python 3.11, 패키지 관리는 **uv** (`pip install` 사용 금지 → `uv add <pkg>`, dev 의존성은 `uv add --dev <pkg>`)
+- FastAPI, pydantic-settings
+- PostgreSQL + SQLAlchemy 2.0 **async** (asyncpg) + Alembic
+- pytest(+pytest-asyncio, httpx), ruff
+
+## 자주 쓰는 명령어
+```bash
+uv sync                                   # 의존성 설치
+docker compose up -d                      # 로컬 PostgreSQL
+uv run alembic upgrade head               # 마이그레이션 적용
+uv run fastapi dev app/main.py            # 개발 서버 (http://localhost:8000/docs)
+uv run pytest                             # 테스트
+uv run ruff check --fix . && uv run ruff format .   # 린트/포맷
+```
+
+## 작업 흐름: 이슈 → 브랜치 → PR
+1. **이슈 생성**: 작업 전에 GitHub 이슈부터 만든다. 목적과 할 일 체크리스트를 적는다.
+2. **브랜치 생성**: 최신 `main`에서 `<type>/<이슈번호>-<짧은-설명>` 형식으로 만든다.
+   - 예: `feat/12-user-signup`, `fix/15-login-500`, `chore/1-initial-setup`
+   - type: `feat` `fix` `refactor` `chore` `docs` `test`
+3. **커밋**: Conventional Commits 형식 + 한국어 설명
+   - `feat: 회원가입 API 추가`, `fix: 로그인 시 500 에러 수정`
+   - 하나의 커밋에는 하나의 논리적 변경만 담는다.
+4. **PR**: `main` 대상으로 연다. 제목은 커밋 규칙과 같은 형식이고, 본문에 `Closes #<이슈번호>`를 넣는다.
+   - 본문에는 개요, 변경 내용, 확인 방법을 적는다.
+   - 머지는 리뷰를 거친 뒤 사람이 한다. **`main`에 직접 push하지 않는다.**
+5. AI 도구의 Co-Authored-By나 "Generated with ..." 문구는 커밋과 PR에 넣지 않는다.
+
+## 프로젝트 구조 (도메인별)
+```
+app/
+  main.py            # FastAPI 앱 생성, 미들웨어, 라우터 등록 (/api/v1)
+  core/config.py     # Settings (.env에서 읽음) — 설정값은 반드시 여기서 가져온다
+  db/
+    base.py          # ORM Base (DeclarativeBase)
+    session.py       # async 엔진/세션, DbSession 의존성
+  health/router.py   # 헬스체크
+  <domain>/          # 기능 단위 폴더 (예: users/, posts/)
+    router.py        # 엔드포인트 (HTTP 처리만)
+    schemas.py       # Pydantic 요청/응답 모델
+    service.py       # 비즈니스 로직, DB 접근
+    models.py        # SQLAlchemy 모델
+alembic/             # 마이그레이션 (versions/에 리비전 파일)
+tests/               # app 구조를 따라 test_<domain>.py
+```
+
+### 새 도메인 추가 절차
+1. `app/<domain>/`에 `__init__.py`, `router.py`, `schemas.py`, `service.py`, `models.py`를 만든다.
+2. `app/main.py`에서 `api_router.include_router(<domain>_router)`로 등록한다.
+3. 모델이 있다면 `alembic/env.py`에 `from app.<domain> import models  # noqa: F401`를 추가한다.
+4. `uv run alembic revision --autogenerate -m "<변경 내용>"`으로 리비전을 만든다. 생성된 파일을 **직접 검토**한 뒤 `uv run alembic upgrade head`로 적용한다.
+5. `tests/test_<domain>.py`를 추가한다.
+
+## 코드 컨벤션
+### 레이어 책임
+- `router`: 요청 검증, 의존성 주입, service 호출, 응답 반환만 한다. 비즈니스 로직과 쿼리는 넣지 않는다.
+- `service`: 비즈니스 로직과 DB 쿼리를 담당한다. FastAPI 객체(Request 등)에 의존하지 않는다.
+- 도메인끼리 참조할 때는 다른 도메인의 `service`를 호출한다. 다른 도메인의 router는 import하지 않는다.
+
+### FastAPI
+- 의존성은 `Annotated` 방식으로 쓴다: `db: DbSession` (ruff B008 때문에 `= Depends(...)` 기본값 방식은 쓰지 않는다)
+- 라우터는 `APIRouter(prefix="/<domain>s", tags=["<domain>"])`로 만든다. URL은 복수형 소문자, 단어는 하이픈으로 잇는다.
+- 응답에는 `response_model` 또는 반환 타입 힌트를 지정한다. ORM 객체를 그대로 반환하지 말고 스키마로 변환한다.
+- 에러는 `HTTPException(status_code=..., detail="...")`로 던진다. 상태코드는 의미에 맞게 쓴다 (생성 201, 없음 404, 권한 403 등).
+
+### 스키마 (Pydantic v2)
+- 이름은 `<Model>Create`, `<Model>Update`, `<Model>Response` 형식으로 짓는다.
+- ORM에서 변환하는 응답 스키마에는 `model_config = ConfigDict(from_attributes=True)`를 넣는다.
+
+### DB / SQLAlchemy 2.0
+- 전부 async로 작성한다: `AsyncSession`, `await db.execute(select(...))`
+- 모델은 `Mapped[...]`와 `mapped_column(...)` 타입 선언 방식을 쓴다. 테이블명은 복수형 snake_case로 짓는다.
+- 스키마 변경은 반드시 Alembic 마이그레이션으로 한다. 이미 머지된 마이그레이션 파일은 수정하지 않고 새 리비전을 추가한다.
+
+### 일반
+- 함수 시그니처에는 타입 힌트를 필수로 단다. 라인 길이는 100이다 (ruff 설정 따름).
+- 네이밍: 함수와 변수는 snake_case, 클래스는 PascalCase, 상수는 UPPER_SNAKE_CASE
+- 설정값과 비밀값은 코드에 하드코딩하지 않는다. `app/core/config.py`의 `settings`를 쓰고, 새 환경변수를 추가하면 `.env.example`에도 추가한다.
+- `.env`는 커밋하지 않는다.
+
+## 커밋/PR 전 체크리스트
+- [ ] `uv run ruff check . && uv run ruff format --check .` 통과
+- [ ] `uv run pytest` 통과
+- [ ] 의존성을 바꿨으면 `pyproject.toml`과 `uv.lock`을 함께 커밋
+- [ ] 모델을 바꿨으면 마이그레이션 파일 포함
+- [ ] 새 환경변수가 있으면 `.env.example` 반영
