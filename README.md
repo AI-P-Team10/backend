@@ -10,28 +10,28 @@ AI-P Team10 백엔드 (FastAPI + PostgreSQL)
 
 ## 시작하기
 
+### A. Docker로 전부 실행 (추천, Docker만 있으면 됨)
 ```bash
-# 1. uv 설치 (최초 1회)
-brew install uv            # 또는 curl -LsSf https://astral.sh/uv/install.sh | sh
+make up          # = docker compose up -d --build
+```
+- API + PostgreSQL 이 뜨고, 시작할 때 마이그레이션이 자동 적용된다.
+- 소스가 컨테이너에 마운트돼 있어서 코드를 고치면 자동 reload 된다.
+- API 문서: http://localhost:8000/docs
+- 로그 `make logs`, 중지 `make down`, 테스트 `make test-docker`
 
-# 2. 의존성 설치
+### B. 로컬에서 서버 실행 (DB만 Docker)
+```bash
+brew install uv          # 최초 1회 (또는 curl -LsSf https://astral.sh/uv/install.sh | sh)
 uv sync
-
-# 3. 환경변수
 cp .env.example .env
-
-# 4. 로컬 DB 실행
-docker compose up -d
-
-# 5. 마이그레이션 적용
+make db                  # = docker compose up -d db
 uv run alembic upgrade head
-
-# 6. 서버 실행
 uv run fastapi dev app/main.py
 ```
 
-- API 문서: http://localhost:8000/docs
-- 헬스체크: `GET /api/v1/health`, `GET /api/v1/health/db`
+헬스체크: `GET /api/v1/health`, `GET /api/v1/health/db`
+
+> `app_test` DB가 없다는 에러가 나면 예전 DB 볼륨이 남아 있는 것. `docker compose down -v` 후 다시 실행 (로컬 DB 데이터 삭제됨).
 
 ## 프로젝트 구조 (도메인별)
 
@@ -61,7 +61,16 @@ tests/
 ## 자주 쓰는 명령어
 
 ```bash
-uv add <패키지>          # 의존성 추가 (dev는 --dev)
-uv run pytest            # 테스트
-uv run ruff check --fix . && uv run ruff format .   # 린트/포맷
+make up / make down / make logs      # Docker 개발 환경
+make test                            # 로컬 테스트 (DB 컨테이너 필요)
+make test-docker                     # 컨테이너 안에서 테스트
+make revision m="add something"      # 마이그레이션 생성 (Docker 환경)
+make lint                            # ruff 린트 + 포맷
+uv add <패키지>                       # 의존성 추가 (dev는 --dev) → Docker는 make up 으로 재빌드
 ```
+
+## 테스트
+- 실제 PostgreSQL 테스트 DB(`app_test`)를 쓴다.
+- `tests/conftest.py` 픽스처
+  - `db`: 테스트마다 트랜잭션을 열고 끝나면 롤백 (데이터 안 남음)
+  - `client`: `get_db`를 테스트 세션으로 바꾼 httpx 클라이언트

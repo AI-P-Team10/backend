@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: list[str] = ["http://localhost:3000"]
 
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app"
+    TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app_test"
 
 
 @lru_cache

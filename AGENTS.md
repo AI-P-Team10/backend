@@ -11,12 +11,15 @@ AI-P Team10 백엔드 저장소. 이 문서는 팀원과 AI 코딩 에이전트(
 
 ## 자주 쓰는 명령어
 ```bash
-uv sync                                   # 의존성 설치
-docker compose up -d                      # 로컬 PostgreSQL
-uv run alembic upgrade head               # 마이그레이션 적용
-uv run fastapi dev app/main.py            # 개발 서버 (http://localhost:8000/docs)
-uv run pytest                             # 테스트
-uv run ruff check --fix . && uv run ruff format .   # 린트/포맷
+make up                                   # Docker로 API + DB 실행 (자동 마이그레이션·reload)
+make down / make logs                     # 중지 / API 로그
+make db                                   # DB만 실행 (로컬 uv 개발 시)
+uv sync                                   # 로컬 의존성 설치
+uv run fastapi dev app/main.py            # 로컬 개발 서버 (http://localhost:8000/docs)
+make test                                 # 테스트 (DB 컨테이너 필요) = uv run pytest
+make test-docker                          # 컨테이너 안에서 테스트
+uv run alembic revision --autogenerate -m "..."   # 마이그레이션 생성
+make lint                                 # ruff 린트/포맷
 ```
 
 ## 작업 흐름: 이슈 → 브랜치 → PR
@@ -80,6 +83,11 @@ tests/               # app 구조를 따라 test_<domain>.py
 - Enum은 `StrEnum` + `str_enum(...)` 헬퍼를 쓴다 (DB에는 VARCHAR + CHECK로 저장).
 - 시간 컬럼은 `DateTime(timezone=True)`를 쓴다.
 - 스키마 변경은 반드시 Alembic 마이그레이션으로 한다. 이미 머지된 마이그레이션 파일은 수정하지 않고 새 리비전을 추가한다.
+
+### 테스트
+- 새 API에는 `tests/test_<domain>.py` 테스트를 함께 작성한다.
+- `client` 픽스처로 API를 호출하고, `db` 픽스처로 데이터를 준비한다. 테스트마다 롤백되므로 정리 코드는 필요 없다.
+- 테스트는 실제 PostgreSQL(`app_test`)에서 돈다. SQLite로 대체하지 않는다.
 
 ### 일반
 - 함수 시그니처에는 타입 힌트를 필수로 단다. 라인 길이는 100이다 (ruff 설정 따름).
