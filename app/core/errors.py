@@ -68,6 +68,8 @@ def _validation_message(exc: RequestValidationError) -> str:
     first = errors[0]
     loc = ".".join(str(p) for p in first.get("loc", ()) if p not in ("body", "query", "path"))
     msg = first.get("msg", "잘못된 값")
+    # 스키마 검증기의 ValueError 에는 pydantic 이 "Value error, " 를 붙인다 → 떼어 낸다
+    msg = msg.removeprefix("Value error, ")
     return f"{loc}: {msg}" if loc else msg
 
 

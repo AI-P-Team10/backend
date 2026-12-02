@@ -1,6 +1,7 @@
+from datetime import date
 from typing import Annotated
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, model_validator
 
 from app.ai_reports.models import AiReport
 from app.core.schemas import KSTDatetime, Schema, UserRef
@@ -69,3 +70,34 @@ class ReportCreateResponse(Schema):
     status: ReportStatus
     ai_status: AiStatus
     created_at: KSTDatetime
+
+
+class ReportListQuery(Schema):
+    """GET /reports 쿼리. 모두 선택이고, 생략하면 전체."""
+
+    status: ReportStatus | None = Field(default=None, description="처리 상태")
+    q: str | None = Field(default=None, max_length=100, description="제목·위치·설비 검색")
+    date_from: date | None = Field(default=None, alias="from", description="접수일 시작 (KST)")
+    date_to: date | None = Field(default=None, alias="to", description="접수일 끝 (KST, 포함)")
+    page: int = Field(default=1, ge=1)
+    size: int = Field(default=10, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "ReportListQuery":
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValueError("from 은 to 보다 늦을 수 없습니다.")
+        return self
+
+
+class ReportListItem(Schema):
+    """GET /reports 목록 한 줄 (W07, A02)"""
+
+    id: str  # 제보 코드 (R-001)
+    title: str | None
+    status: ReportStatus
+    ai_status: AiStatus
+    awaiting_info: bool
+    location: str
+    equipment: str | None
+    reporter: UserRef
+    created_at: KSTDatetime  # 접수 시각
