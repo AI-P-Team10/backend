@@ -1,0 +1,181 @@
+import time
+
+import pytest
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.db.seed import seed
+from app.files.models import File
+from app.files.service import detect_image_mime, file_url
+
+WORKER = {"X-User-Id": "1"}  # 김현장 (R-001 제보자)
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 100
+HEIC = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 100
+
+
+@pytest.fixture
+async def seeded(db):
+    await seed(db)
+
+
+@pytest.mark.parametrize(
+    ("data", "mime"),
+    [(JPEG, "image/jpeg"), (PNG, "image/png"), (WEBP, "image/webp"), (HEIC, "image/heic")],
+)
+def test_detect_image_mime(data, mime):
+    assert detect_image_mime(data) == mime
+
+
+def test_detect_image_mime_rejects_non_image():
+    assert detect_image_mime(b"%PDF-1.7 ...") is None
+    assert detect_image_mime(b"") is None
+
+
+async def test_upload_file(client, db, storage, seeded):
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
+    )
+
+    assert res.status_code == 201
+    body = res.json()
+    assert body["url"].startswith(f"/files/{body['id']}?exp=")
+    assert body["mime"] == "image/jpeg"
+    assert body["size"] == len(JPEG)
+
+    file = await db.scalar(select(File).where(File.id == body["id"]))
+    assert file.uploader_id == 1
+    assert file.report_id is None
+    assert file.path.endswith(".jpg")
+    assert await storage.read(file.path) == JPEG
+
+
+async def test_upload_uses_signature_not_content_type(client, seeded):
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", PNG, "image/jpeg")}
+    )
+
+    assert res.status_code == 201
+    assert res.json()["mime"] == "image/png"
+
+
+async def test_upload_unsupported_file(client, seeded):
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("a.jpg", b"not an image", "image/jpeg")}
+    )
+
+    assert res.status_code == 415
+    assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
+
+
+async def test_upload_too_large(client, seeded, monkeypatch):
+    monkeypatch.setattr(settings, "MAX_UPLOAD_SIZE", 50)
+
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
+    )
+
+    assert res.status_code == 413
+    assert res.json()["error"]["code"] == "FILE_TOO_LARGE"
+
+
+async def test_upload_without_file(client, seeded):
+    res = await client.post("/api/v1/files", headers=WORKER)
+
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_upload_requires_login(client, seeded):
+    res = await client.post("/api/v1/files", files={"file": ("photo.jpg", JPEG, "image/jpeg")})
+
+    assert res.status_code == 401
+
+
+# ── 사진 보기 (서명 URL) ──────────────────────────────────
+
+
+async def _upload(client) -> dict:
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
+    )
+    return res.json()
+
+
+async def test_view_file_with_signed_url_without_login(client, seeded):
+    uploaded = await _upload(client)
+
+    # 응답의 url 앞에 /api/v1 만 붙여서 요청한다. 인증 헤더 없음 (<img src> 와 같은 상황)
+    res = await client.get(f"/api/v1{uploaded['url']}")
+
+    assert res.status_code == 200
+    assert res.headers["content-type"] == "image/jpeg"
+    assert res.content == JPEG
+
+
+def test_signed_url_is_stable_within_ttl_window():
+    # 같은 TTL 구간 안에서는 주소가 같아야 브라우저 캐시가 동작한다
+    ttl = settings.FILE_URL_TTL_SECONDS
+    base = 1_000 * ttl
+    assert file_url(1, now=base + 1) == file_url(1, now=base + ttl - 1)
+    assert file_url(1, now=base + 1) != file_url(1, now=base + ttl + 1)
+
+
+async def test_tampered_signature_rejected(client, seeded):
+    uploaded = await _upload(client)
+    other_id = uploaded["id"] + 1
+    # 다른 파일 id 에 같은 서명을 붙여도 통과하면 안 된다
+    tampered = uploaded["url"].replace(f"/files/{uploaded['id']}?", f"/files/{other_id}?")
+
+    res = await client.get(f"/api/v1{tampered}")
+
+    assert res.status_code == 403
+    assert res.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_expired_url_rejected(client, seeded):
+    uploaded = await _upload(client)
+    # 과거 시각 기준으로 만든 주소 = 이미 만료된 주소 (서명 자체는 올바름)
+    expired = file_url(uploaded["id"], now=time.time() - 3 * settings.FILE_URL_TTL_SECONDS)
+
+    res = await client.get(f"/api/v1{expired}")
+
+    assert res.status_code == 403
+
+
+async def test_missing_signature_rejected(client, seeded):
+    uploaded = await _upload(client)
+
+    res = await client.get(f"/api/v1/files/{uploaded['id']}")
+
+    assert res.status_code == 400
+    assert res.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_file_not_found(client, seeded):
+    res = await client.get(f"/api/v1{file_url(99999)}")
+
+    assert res.status_code == 404
+
+
+async def test_file_missing_in_storage(client, db, seeded):
+    # 시드 사진은 DB 행만 있고 실제 파일은 없다
+    photo = await db.scalar(select(File).where(File.path == "seed/report-1.jpg"))
+
+    res = await client.get(f"/api/v1{file_url(photo.id)}")
+
+    assert res.status_code == 404
+
+
+async def test_report_detail_photo_url_is_viewable(client, db, storage, seeded):
+    # 제보 상세가 내려준 사진 주소로 바로 볼 수 있어야 한다 (권한 검사는 상세 API 에서)
+    photo = await db.scalar(select(File).where(File.path == "seed/report-1.jpg"))
+    await storage.save(photo.path, JPEG)
+
+    detail = (await client.get("/api/v1/reports/R-001", headers=WORKER)).json()
+    res = await client.get(f"/api/v1{detail['photo']['url']}")
+
+    assert res.status_code == 200
+    assert res.content == JPEG

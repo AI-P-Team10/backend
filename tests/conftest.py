@@ -6,6 +6,7 @@
 """
 
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from app.core.config import settings
 from app.db.models import Base
 from app.db.session import get_db
+from app.files.storage import LocalStorage, get_storage
 from app.main import app
 
 
@@ -44,11 +46,18 @@ async def db(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 @pytest.fixture
-async def client(db: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
+def storage(tmp_path: Path) -> LocalStorage:
+    """업로드 파일은 테스트마다 임시 폴더에 저장된다."""
+    return LocalStorage(tmp_path / "uploads")
+
+
+@pytest.fixture
+async def client(db: AsyncSession, storage: LocalStorage) -> AsyncGenerator[AsyncClient, None]:
     async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_storage] = lambda: storage
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
     app.dependency_overrides.clear()

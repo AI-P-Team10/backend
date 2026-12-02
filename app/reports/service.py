@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai_reports.models import AiReport, AiReportSource
 from app.core.errors import AppError, ErrorCode
 from app.files.models import File, FileKind
+from app.files.service import file_url
 from app.info_requests.models import InfoResponse
 from app.reports.models import Report
 from app.reports.schemas import (
@@ -84,7 +85,7 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
             ai_generated_at=ai_generated_at,
             acknowledged_at=report.acknowledged_at,
         ),
-        photo=PhotoRef(id=photo.id, url=f"/files/{photo.id}") if photo else None,
+        photo=PhotoRef(id=photo.id, url=file_url(photo.id)) if photo else None,
         latest_ai_report=LatestAiReport.from_model(latest_ai) if latest_ai else None,
         info_responses=[InfoResponseRef.model_validate(r) for r in info_responses],
     )
