@@ -56,7 +56,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 # debug=True 면 Starlette 가 500 에러를 HTML 트레이스백으로 내려 공통 에러 형식이 깨진다.
 # 트레이스백은 로그로 확인한다.
 app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
-register_exception_handlers(app)
+register_exception_handlers(app)  # CORS 보다 먼저: 500 응답에도 CORS 헤더가 붙게
 
 app.add_middleware(
     CORSMiddleware,

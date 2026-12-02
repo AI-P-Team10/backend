@@ -195,6 +195,10 @@ async def create_report(db: AsyncSession, user: User, data: ReportCreate) -> Rep
     6. 한 번에 commit
     AI 보고서 생성은 commit 이후 백그라운드에서 시작한다 (router → ai_reports.service).
     """
+    if user.site_id is None:  # 제보는 사업장 단위로 관리된다 (reports.site_id 필수)
+        raise AppError(
+            ErrorCode.FORBIDDEN, "소속 사업장이 없어 제보할 수 없습니다. 관리자에게 문의해 주세요."
+        )
     files = await get_attachable_files(db, user, data.file_ids)
 
     now = datetime.now(UTC)

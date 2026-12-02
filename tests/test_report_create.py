@@ -7,6 +7,7 @@ from app.db.seed import seed
 from app.files.models import File, FileKind
 from app.reports.models import Report
 from app.timeline.models import EventType, TimelineEvent
+from app.users.models import User, UserRole
 
 WORKER = {"X-User-Id": "1"}  # 김현장
 MANAGER = {"X-User-Id": "2"}  # 김관리
@@ -164,3 +165,20 @@ def test_draft_title_until_ai_report():
     first = "배관 연결부 아래에 액체가 고여요."
     assert _draft_title(f"{first}\n계속 고임") == first
     assert _draft_title("가" * 40) == "가" * 30 + "…"
+
+
+async def test_user_without_site_cannot_submit(client, db, seeded):
+    """사업장이 없는 계정이 제출하면 500(NOT NULL 위반) 대신 403 과 안내 메시지."""
+    no_site = User(
+        email="nosite@a-site.kr", password_hash="-", name="소속없음", role=UserRole.WORKER
+    )
+    db.add(no_site)
+    await db.commit()
+    headers = {"X-User-Id": str(no_site.id)}
+
+    res = await client.post(
+        "/api/v1/reports", headers=headers, json=body([await upload(client, headers)])
+    )
+
+    assert res.status_code == 403
+    assert "소속 사업장" in res.json()["error"]["message"]
