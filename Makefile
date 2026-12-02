@@ -1,0 +1,31 @@
+.PHONY: up down logs db test test-docker migrate revision lint shell
+
+up:            ## API + DB 개발 환경 실행 (http://localhost:8000/docs)
+	docker compose up -d --build
+
+down:          ## 컨테이너 중지
+	docker compose down
+
+logs:          ## API 로그 보기
+	docker compose logs -f api
+
+db:            ## DB만 실행 (로컬에서 uv 로 서버 돌릴 때)
+	docker compose up -d db
+
+test:          ## 로컬에서 테스트 (DB 컨테이너 필요)
+	uv run pytest
+
+test-docker:   ## 컨테이너 안에서 테스트
+	docker compose run --rm api pytest
+
+migrate:       ## 마이그레이션 적용
+	docker compose exec api alembic upgrade head
+
+revision:      ## 마이그레이션 생성: make revision m="add something"
+	docker compose exec api alembic revision --autogenerate -m "$(m)"
+
+lint:          ## 린트 + 포맷
+	uv run ruff check --fix . && uv run ruff format .
+
+shell:         ## API 컨테이너 셸
+	docker compose exec api sh
