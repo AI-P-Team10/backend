@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
 
@@ -87,12 +88,47 @@ async def _http_exception_handler(_: Request, exc: StarletteHTTPException) -> JS
     return error_response(exc.status_code, code, detail)
 
 
+class UnhandledErrorMiddleware:
+    """처리하지 못한 예외를 500 공통 에러 응답으로 바꾸는 미들웨어.
+
+    Exception 핸들러(_unhandled_error_handler)는 Starlette 가장 바깥(ServerErrorMiddleware)에서
+    실행돼서 CORS 미들웨어를 거치지 않는다 → 500 응답에 CORS 헤더가 없어 브라우저가 내용을 막는다.
+    이 미들웨어는 CORS 보다 안쪽에 등록해서 500 응답도 CORS 헤더를 달고 나가게 한다.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            if started:  # 응답을 이미 보내기 시작했으면 바꿀 수 없다
+                raise
+            logger.exception("Unhandled error: %s %s", scope["method"], scope["path"])
+            response = error_response(500, ErrorCode.INTERNAL_ERROR, "서버 오류가 발생했습니다.")
+            await response(scope, receive, send)
+
+
 async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
     logger.exception("Unhandled error: %s %s", request.method, request.url.path)
     return error_response(500, ErrorCode.INTERNAL_ERROR, "서버 오류가 발생했습니다.")
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    """CORS 미들웨어보다 먼저 호출한다 (먼저 등록한 미들웨어가 안쪽에 놓인다)."""
+    app.add_middleware(UnhandledErrorMiddleware)
     app.add_exception_handler(AppError, _app_error_handler)
     app.add_exception_handler(RequestValidationError, _validation_error_handler)
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)

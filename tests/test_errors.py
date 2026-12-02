@@ -1,5 +1,6 @@
 import pytest
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from httpx import ASGITransport, AsyncClient
 from pydantic import BaseModel
 
@@ -61,3 +62,23 @@ async def test_unknown_route_is_404(client):
     res = await client.get("/api/v1/does-not-exist")
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "NOT_FOUND"
+
+
+async def test_unhandled_error_has_cors_headers():
+    """500 응답도 CORS 헤더가 있어야 브라우저(프론트)가 에러 본문을 읽을 수 있다.
+    실제 앱과 같은 순서로 등록한다: 에러 핸들러(미들웨어) → CORS"""
+    cors_app = FastAPI()
+    register_exception_handlers(cors_app)
+    cors_app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000"])
+
+    @cors_app.get("/boom")
+    async def cors_boom():
+        raise RuntimeError("unexpected")
+
+    transport = ASGITransport(app=cors_app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        res = await c.get("/boom", headers={"Origin": "http://localhost:3000"})
+
+    assert res.status_code == 500
+    assert res.headers["access-control-allow-origin"] == "http://localhost:3000"
+    assert res.json()["error"]["code"] == "INTERNAL_ERROR"
