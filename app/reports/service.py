@@ -1,19 +1,25 @@
+import uuid
+from datetime import UTC, datetime
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai_reports.models import AiReport, AiReportSource
 from app.core.errors import AppError, ErrorCode
 from app.files.models import File, FileKind
-from app.files.service import file_url
+from app.files.service import file_url, get_attachable_files
 from app.info_requests.models import InfoResponse
-from app.reports.models import Report
+from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import (
     InfoResponseRef,
     LatestAiReport,
     PhotoRef,
+    ReportCreate,
     ReportDetailResponse,
     ReportTimes,
 )
+from app.timeline.models import EventType
+from app.timeline.service import add_event
 from app.users.models import User, UserRole
 
 
@@ -89,3 +95,63 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
         latest_ai_report=LatestAiReport.from_model(latest_ai) if latest_ai else None,
         info_responses=[InfoResponseRef.model_validate(r) for r in info_responses],
     )
+
+
+def report_code(report_id: int) -> str:
+    """제보 코드: R-001, R-002 ... (DB id 기준이라 중복·경쟁 조건이 없다)."""
+    return f"R-{report_id:03d}"
+
+
+def _draft_title(description: str) -> str:
+    """AI 보고서 전까지 목록에 보일 임시 제목 (설명 앞부분). AI 생성 후 보고서 제목으로 바뀐다."""
+    first_line = description.splitlines()[0]
+    return first_line if len(first_line) <= 30 else first_line[:30] + "…"
+
+
+async def create_report(db: AsyncSession, user: User, data: ReportCreate) -> Report:
+    """제보 제출 흐름
+    1. 사진 확인: 본인이 올렸고 아직 연결 안 된 사진인지 (아니면 400)
+    2. 제보 저장: 상태 unreviewed(미확인), AI 상태 pending(생성 대기)
+    3. 코드 부여: id 가 정해진 뒤 R-<id>
+    4. 사진 연결: files.report_id, 원본(original), 올린 순서
+    5. 타임라인: SUBMITTED
+    6. 한 번에 commit
+    AI 보고서 생성은 commit 이후 백그라운드에서 시작한다 (AI 생성 이슈에서 연결).
+    """
+    files = await get_attachable_files(db, user, data.file_ids)
+
+    now = datetime.now(UTC)
+    report = Report(
+        code=f"tmp-{uuid.uuid4().hex[:16]}",  # id 가 정해지기 전 임시 값 (unique 제약 때문)
+        site_id=user.site_id,
+        reporter_id=user.id,
+        location_text=data.location,
+        equipment_text=data.equipment,
+        description=data.description,
+        title=_draft_title(data.description),
+        # 생성 시 초기값. 이후 상태 변경은 change_status() 로만 한다
+        status=ReportStatus.UNREVIEWED,
+        ai_status=AiStatus.PENDING,
+        submitted_at=now,
+        created_at=now,
+    )
+    db.add(report)
+    await db.flush()
+    report.code = report_code(report.id)
+
+    for order, file in enumerate(files):
+        file.report_id = report.id
+        file.kind = FileKind.ORIGINAL
+        file.sort_order = order
+
+    place = f"{data.location} / {data.equipment}" if data.equipment else data.location
+    await add_event(
+        db,
+        report_id=report.id,
+        type=EventType.SUBMITTED,
+        actor_id=user.id,
+        detail=f"{place} · 사진 {len(files)}장 첨부",
+        ref_kind="submission",
+    )
+    await db.commit()
+    return report
