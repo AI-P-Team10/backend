@@ -24,7 +24,9 @@ class Settings(BaseSettings):
 
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"
-    OLLAMA_MODEL: str = "qwen3-vl:8b"
+    OLLAMA_MODEL: str = "qwen3-vl:8b-instruct"  # thinking 없는 버전 (JSON 출력 안정·빠름)
+    OLLAMA_TIMEOUT_SECONDS: int = 180  # 보고서 1건 생성 제한 시간 (M4 16GB 기준 약 45초)
+    AI_IMAGE_MAX_SIDE: int = 1024  # VLM 에 보내는 사진 긴 변 (원본은 그대로 보관)
 
 
 @lru_cache

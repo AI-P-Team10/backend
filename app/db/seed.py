@@ -40,7 +40,7 @@ from app.users.models import Site, User, UserRole
 KST = timezone(timedelta(hours=9))
 # 로그인 구현 전 임시 값. 로그인 담당이 해시 방식을 정하면 시드도 같이 바꾼다.
 SEED_PASSWORD_HASH = "!seed-password-not-set"
-AI_MODEL = "qwen3-vl:8b"
+AI_MODEL = "qwen3-vl:8b-instruct"
 
 
 def kst(month: int, day: int, hour: int, minute: int) -> datetime:
@@ -84,9 +84,12 @@ def ai_content(
     immediate_actions: list[str],
     check_items: list[str],
     limitations: str | None = None,
+    photo_summary: str | None = None,
 ) -> dict:
     """AiReportContent 양식으로 만들고 검증까지 거친 dict (DB JSON 저장용)."""
     content = AiReportContent(
+        photo_summary=photo_summary or observations[0][0],
+        photo_matches=True,
         title=title,
         report_summary=summary,
         accident_type=accident_type,

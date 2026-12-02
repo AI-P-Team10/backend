@@ -52,7 +52,6 @@ async def test_create_report(client, db, seeded):
     assert report.code == f"R-{report.id:03d}"
     assert report.reporter_id == 1
     assert report.location_text == "A동 / 생산 1구역"
-    assert report.title == "배관 연결부 아래에 액체가 고여요."
     assert report.submitted_at is not None
 
     # 사진은 보낸 순서대로 원본으로 연결된다
@@ -75,7 +74,6 @@ async def test_created_report_is_viewable(client, seeded):
 
     assert detail.status_code == 200
     assert detail.json()["photo"]["id"] == photo
-    assert detail.json()["latest_ai_report"] is None
 
 
 async def test_equipment_is_optional(client, db, seeded):
@@ -158,3 +156,11 @@ async def test_requires_login(client, seeded):
     res = await client.post("/api/v1/reports", json=body([1]))
 
     assert res.status_code == 401
+
+
+def test_draft_title_until_ai_report():
+    from app.reports.service import _draft_title
+
+    first = "배관 연결부 아래에 액체가 고여요."
+    assert _draft_title(f"{first}\n계속 고임") == first
+    assert _draft_title("가" * 40) == "가" * 30 + "…"
