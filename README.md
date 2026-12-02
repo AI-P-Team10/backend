@@ -31,6 +31,8 @@ uv run fastapi dev app/main.py
 
 헬스체크: `GET /api/v1/health`, `GET /api/v1/health/db`
 
+예시 데이터가 필요하면 `make seed` (로컬은 `uv run python -m app.db.seed`). 임시 인증은 `X-User-Id` 헤더: 1=작업자 김현장, 2=관리자 김관리.
+
 > `app_test` DB가 없다는 에러가 나면 예전 DB 볼륨이 남아 있는 것. `docker compose down -v` 후 다시 실행 (로컬 DB 데이터 삭제됨).
 
 ## 프로젝트 구조 (도메인별)
@@ -66,6 +68,7 @@ make test                            # 로컬 테스트 (DB 컨테이너 필요)
 make test-docker                     # 컨테이너 안에서 테스트
 make revision m="add something"      # 마이그레이션 생성 (Docker 환경)
 make lint                            # ruff 린트 + 포맷
+make seed                            # 시드 데이터 (기존 데이터 삭제 후 재입력)
 uv add <패키지>                       # 의존성 추가 (dev는 --dev) → Docker는 make up 으로 재빌드
 ```
 
