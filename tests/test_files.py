@@ -115,7 +115,7 @@ async def test_view_file_with_signed_url_without_login(client, seeded):
     assert res.content == JPEG
 
 
-async def test_signed_url_is_stable_within_ttl_window(seeded):
+def test_signed_url_is_stable_within_ttl_window():
     # 같은 TTL 구간 안에서는 주소가 같아야 브라우저 캐시가 동작한다
     ttl = settings.FILE_URL_TTL_SECONDS
     base = 1_000 * ttl
