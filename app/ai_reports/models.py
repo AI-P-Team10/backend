@@ -25,7 +25,7 @@ class AiReport(Base):
     source: Mapped[AiReportSource] = mapped_column(str_enum(AiReportSource, "ai_report_source"))
     based_on_version: Mapped[int | None]
     model: Mapped[str | None] = mapped_column(String(100))
-    # 보고서 양식 확정 전까지 JSON (title, report_summary, observation, check_items ...)
+    # 보고서 본문. 형태는 app/ai_reports/schemas.py 의 AiReportContent (검증 후 저장)
     content: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = created_at_column()

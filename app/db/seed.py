@@ -1,3 +1,4 @@
+# ruff: noqa: E501 — 예시 데이터 문장은 줄바꿈하지 않는다
 """개발용 시드 데이터 (Figma 예시 기준).
 
 실행: make seed  (또는 uv run python -m app.db.seed)
@@ -15,6 +16,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.actions.models import Action
 from app.ai_reports.models import AiReport, AiReportSource
+from app.ai_reports.schemas import (
+    AccidentType,
+    AiReportContent,
+    Certainty,
+    EvidenceSource,
+    Hazard,
+    HazardCategory,
+    Level,
+    Observation,
+    RiskAssessment,
+)
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
 from app.files.models import File, FileKind
@@ -62,13 +74,30 @@ def event(
     )
 
 
-def ai_content(title: str, summary: str, observation: str, check_items: str) -> dict:
-    return {
-        "title": title,
-        "report_summary": summary,
-        "observation": observation,
-        "check_items": check_items,
-    }
+def ai_content(
+    title: str,
+    summary: str,
+    accident_type: AccidentType,
+    observations: list[tuple[str, EvidenceSource, Certainty]],
+    hazards: list[tuple[HazardCategory, str]],
+    risk: tuple[Level, Level, str],
+    immediate_actions: list[str],
+    check_items: list[str],
+    limitations: str | None = None,
+) -> dict:
+    """AiReportContent 양식으로 만들고 검증까지 거친 dict (DB JSON 저장용)."""
+    content = AiReportContent(
+        title=title,
+        report_summary=summary,
+        accident_type=accident_type,
+        observations=[Observation(text=t, source=s, certainty=c) for t, s, c in observations],
+        hazards=[Hazard(category=c, text=t) for c, t in hazards],
+        risk=RiskAssessment(likelihood=risk[0], severity=risk[1], reason=risk[2]),
+        immediate_actions=immediate_actions,
+        check_items=check_items,
+        limitations=limitations,
+    )
+    return content.model_dump(mode="json")
 
 
 async def seed(db: AsyncSession) -> None:
@@ -165,14 +194,29 @@ async def seed(db: AsyncSession) -> None:
         )  # fmt: skip
 
     # AI 보고서
+    P, D = EvidenceSource.PHOTO, EvidenceSource.DESCRIPTION
+    OK, GUESS = Certainty.CONFIRMED, Certainty.INFERRED
+    H, M = Level.HIGH, Level.MEDIUM
     db.add_all([
         AiReport(
             report_id=r1.id, version=1, source=AiReportSource.AI, model=AI_MODEL,
             content=ai_content(
-                "배관 연결부 아래 액체 흔적 제보",
+                "배관 연결부 하부 액체 누출 의심",
                 "배관 연결부 아래 액체 흔적 · A동 / 펌프 P-02",
-                "연결부 아래에 액체로 보이는 흔적이 관찰됨",
-                "설비 누출 여부와 연결부 주변을 확인합니다.",
+                AccidentType.CHEMICAL,
+                [
+                    ("배관 연결부 아래 바닥에 액체로 보이는 흔적이 있음", P, OK),
+                    ("연결부 플랜지 주변에서 누출된 것으로 보임", P, GUESS),
+                    ("작업자는 연결부 아래에 액체가 고인다고 설명함", D, OK),
+                ],
+                [
+                    (HazardCategory.MACHINE, "연결부 체결 불량 또는 개스킷 손상으로 누출이 계속될 수 있음"),
+                    (HazardCategory.MEDIA, "바닥의 액체로 인해 통행 중 미끄러질 수 있음"),
+                ],
+                (M, M, "누출 물질이 확인되지 않아 유해성 판단이 어려움(정보 부족)"),
+                ["주변 접근 통제", "물질 확인 전 맨손 접촉 금지"],
+                ["누출 물질 종류와 MSDS 확인", "연결부 체결 상태와 개스킷 점검", "누출량과 지속 여부 확인"],
+                "사진만으로는 액체의 종류와 정확한 누출 지점을 특정할 수 없음",
             ),
             created_at=kst(11, 30, 10, 21),
         ),
@@ -180,30 +224,62 @@ async def seed(db: AsyncSession) -> None:
             report_id=r1.id, version=2, source=AiReportSource.MANAGER_EDIT,
             based_on_version=1, created_by=manager.id,
             content=ai_content(
-                "배관 연결부 주변 액체 흔적 제보",
+                "배관 연결부 주변 액체 누출 의심",
                 "배관 연결부 주변 액체 흔적 · A동 / 펌프 P-02",
-                "연결부 아래와 주변 바닥에 액체로 보이는 흔적이 관찰됨",
-                "설비 누출 여부와 전체 배관 상태 확인 필요",
+                AccidentType.CHEMICAL,
+                [
+                    ("연결부 아래와 주변 바닥에 액체로 보이는 흔적이 있음", P, OK),
+                    ("연결부 플랜지 주변에서 누출된 것으로 보임", P, GUESS),
+                    ("작업자는 연결부 아래에 액체가 고인다고 설명함", D, OK),
+                ],
+                [
+                    (HazardCategory.MACHINE, "연결부 체결 불량 또는 개스킷 손상으로 누출이 계속될 수 있음"),
+                    (HazardCategory.MEDIA, "바닥의 액체로 인해 통행 중 미끄러질 수 있음"),
+                ],
+                (M, M, "누출 물질이 확인되지 않아 유해성 판단이 어려움(정보 부족)"),
+                ["주변 접근 통제", "물질 확인 전 맨손 접촉 금지"],
+                ["누출 물질 종류와 MSDS 확인", "설비 누출 여부와 전체 배관 상태 확인"],
+                "사진만으로는 액체의 종류와 정확한 누출 지점을 특정할 수 없음",
             ),
             created_at=kst(11, 30, 10, 50),
         ),
         AiReport(
             report_id=r2.id, version=1, source=AiReportSource.AI, model=AI_MODEL,
             content=ai_content(
-                "설비 보호 덮개 이탈 제보",
+                "절단기 보호 덮개 이탈 제보",
                 "설비 보호 덮개 이탈 · A동 / 절단기",
-                "절단기 보호 덮개가 고정 위치에서 벗어나 있음",
-                "덮개 고정 상태와 작동 중 노출 위험을 확인합니다.",
+                AccidentType.CUT,
+                [
+                    ("절단기 보호 덮개가 고정 위치에서 벗어나 있음", P, OK),
+                    ("덮개 고정부가 풀려 있는 것으로 보임", P, GUESS),
+                ],
+                [
+                    (HazardCategory.MACHINE, "방호장치가 제 위치에 없어 작동 중 날에 신체가 닿을 수 있음"),
+                    (HazardCategory.MANAGEMENT, "작업 전 방호장치 점검이 이루어지지 않았을 수 있음"),
+                ],
+                (M, H, "덮개가 없는 상태로 작동하면 절단 사고로 이어질 수 있음"),
+                ["덮개 복구 전 절단기 사용 중지"],
+                ["덮개 고정 상태와 고정부 손상 여부 확인", "작동 중 날 노출 범위 확인"],
             ),
             created_at=kst(11, 30, 9, 41),
         ),
         AiReport(
             report_id=r3.id, version=1, source=AiReportSource.AI, model=AI_MODEL,
             content=ai_content(
-                "출하장 통로 적재물 제보",
+                "출하장 지게차 통로 적재물 제보",
                 "출하장 통로 적재물 · B동 / 지게차 F-01",
-                "지게차 통로에 팔레트가 적재되어 통행 폭이 좁아짐",
-                "통로 확보 여부와 지게차 동선을 확인합니다.",
+                AccidentType.COLLISION,
+                [
+                    ("지게차 통로에 팔레트가 적재되어 있음", P, OK),
+                    ("적재물로 인해 통행 폭이 좁아져 있음", P, OK),
+                ],
+                [
+                    (HazardCategory.MEDIA, "통로 폭이 좁아 지게차와 보행자가 부딪힐 수 있음"),
+                    (HazardCategory.MANAGEMENT, "통로 적재 금지 구역 관리가 되지 않고 있을 수 있음"),
+                ],
+                (M, H, "지게차 운행 중 보행자와 충돌하면 중상으로 이어질 수 있음"),
+                ["적재물 이동 전 지게차 서행 및 유도자 배치"],
+                ["통로 확보 여부 확인", "지게차 동선과 보행 동선 분리 여부 확인"],
             ),
             created_at=kst(11, 29, 15, 11),
         ),
@@ -212,8 +288,18 @@ async def seed(db: AsyncSession) -> None:
             content=ai_content(
                 "자재 랙 상단 적재물 기울어짐 제보",
                 "자재 랙 상단 적재물 기울어짐 · C동 / 자재 랙 R-3",
-                "랙 상단 박스가 한쪽으로 기울어 낙하 가능성이 있음",
-                "적재 상태와 랙 고정 상태를 확인합니다.",
+                AccidentType.STRUCK_BY,
+                [
+                    ("랙 상단 박스가 한쪽으로 기울어져 있음", P, OK),
+                    ("박스가 랙 가장자리 밖으로 일부 나와 있는 것으로 보임", P, GUESS),
+                ],
+                [
+                    (HazardCategory.MEDIA, "기울어진 적재물이 아래로 떨어져 작업자가 맞을 수 있음"),
+                    (HazardCategory.MANAGEMENT, "상단 적재 기준이 지켜지지 않았을 수 있음"),
+                ],
+                (M, M, "상단 적재물이 떨어지면 아래 작업자가 다칠 수 있음"),
+                ["랙 하부 통행 제한"],
+                ["적재 상태와 랙 고정 상태 확인", "상단 적재 중량 기준 준수 여부 확인"],
             ),
             created_at=kst(11, 27, 14, 1),
         ),
