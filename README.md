@@ -1,79 +1,146 @@
-# backend
+# AI-P Team10 백엔드
 
-AI-P Team10 백엔드 (FastAPI + PostgreSQL)
+제조 현장 작업자가 사진과 함께 이상 상황을 제보하면, AI(VLM)가 「현장 유해·위험요인 보고서」 초안을 만들고, 관리자가 검토하고 조치해서 완료까지 처리하는 서비스의 백엔드입니다.
+
+```
+제보 상태: 미확인(unreviewed) → 검토 중(reviewing) → 처리 중(in_progress) → 완료(done)
+```
+
+- 화면 설계: [Figma](https://www.figma.com/design/7wEyKVPmdXRzBag7X8XOmq/P%EC%8B%A4%EB%AC%B4-10%EC%A1%B0?node-id=0-1)
+- 개발 규칙, 폴더 구조, 코드 컨벤션: [AGENTS.md](AGENTS.md)
+
+## 주요 기능
+
+| 기능 | 설명 | 상태 |
+|---|---|---|
+| 사진 업로드 | JPEG·PNG·WebP·HEIC (HEIC는 JPEG로 변환), 만료 시간이 있는 서명 URL로 조회 | ✅ |
+| 제보 | 제출, 목록(검색·상태·기간 필터, 페이지), 상세, 진행 타임라인 | ✅ |
+| AI 보고서 생성 | 제보 제출 후 백그라운드에서 Ollama VLM으로 초안 생성 | ✅ |
+| AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ⬜ |
+| 제보 확인 | 관리자가 확인하면 검토 중으로 바뀜 | ⬜ |
+| 추가 정보 요청 | 관리자 요청 → 작업자 답변 | ⬜ |
+| 로그인, 사용자, 위치·설비, 대시보드, 조치 기록 | | ⬜ |
 
 ## 기술 스택
+
 - Python 3.11, [uv](https://docs.astral.sh/uv/)
-- FastAPI, Pydantic Settings
-- SQLAlchemy 2.0 (async, asyncpg), Alembic
-- pytest, ruff
+- FastAPI, Pydantic v2
+- PostgreSQL 16, SQLAlchemy 2.0 (async, asyncpg), Alembic
+- Ollama + `qwen3-vl:8b-instruct` (사진을 읽는 VLM)
+- Docker Compose, pytest, ruff
 
-## 시작하기
+## 구성
 
-### A. Docker로 전부 실행 (추천, Docker만 있으면 됨)
-```bash
-make up          # = docker compose up -d --build
 ```
-- API + PostgreSQL 이 뜨고, 시작할 때 마이그레이션이 자동 적용된다.
-- 소스가 컨테이너에 마운트돼 있어서 코드를 고치면 자동 reload 된다.
-- API 문서: http://localhost:8000/docs
-- 로그 `make logs`, 중지 `make down`, 테스트 `make test-docker`
+ 프론트 ──HTTP──▶ FastAPI (/api/v1) ──▶ PostgreSQL
+                     │
+                     ├──▶ 사진 저장소 (uploads/)
+                     └──▶ Ollama (VLM)   ← 백그라운드 작업에서만 호출
+```
 
-### B. 로컬에서 서버 실행 (DB만 Docker)
+제보를 제출하면 응답(201)을 먼저 보내고, AI 보고서는 백그라운드에서 만듭니다 (약 30~45초).
+
+```
+POST /files (사진마다)  →  POST /reports (사진 연결, ai_status=pending)  →  201 응답
+                                    └ 백그라운드: ① 사진만 보고 묘사  →  ② 묘사 + 제보 내용으로 보고서 초안
+                                       성공: ai_reports 새 버전, 제보 제목 갱신 / 실패: ai_error 기록
+```
+
+## 빠른 시작
+
+Docker가 필요합니다. 처음 한 번 `cp .env.example .env`를 실행하세요.
+
+### Mac
+
+Docker 안의 Ollama는 Mac GPU를 쓰지 못해 매우 느립니다. Ollama 앱을 Mac에서 직접 실행합니다.
+
 ```bash
-brew install uv          # 최초 1회 (또는 curl -LsSf https://astral.sh/uv/install.sh | sh)
+brew install ollama            # 또는 https://ollama.com 에서 앱 설치
+ollama serve                   # 앱을 켜 두었으면 생략
+ollama pull qwen3-vl:8b-instruct
+make up                        # API + DB 실행 (마이그레이션 자동 적용, 코드 수정 시 자동 reload)
+make seed                      # 예시 데이터 넣기
+```
+
+### Windows / Linux
+
+```bash
+make up-ollama                 # API + DB + Ollama(CPU). NVIDIA GPU가 있으면 make up-gpu
+make pull-model                # 처음 한 번 모델 받기
+make seed
+```
+
+### 확인
+
+- API 문서 (Swagger): http://localhost:8000/docs
+- AI 연결 상태: http://localhost:8000/api/v1/health/ai (`"ollama": "ok"`, `"model_installed": "true"`이면 준비 완료)
+
+로그인은 아직 없습니다. 임시로 `X-User-Id` 헤더에 사용자 ID를 넣습니다. Swagger에서는 각 API의 헤더 입력칸에 넣으면 됩니다.
+
+| X-User-Id | 사용자 | 역할 |
+|---|---|---|
+| 1 | 김현장 | 작업자 |
+| 2 | 김관리 | 관리자 |
+| 3 | 이작업 | 작업자 |
+
+시드 제보: R-001(검토 중, AI 보고서 v2, 추가 정보 답변), R-002(검토 중), R-003(미확인), R-004(완료, 조치 기록)
+
+### 로컬에서 서버 실행 (DB만 Docker)
+
+```bash
 uv sync
-cp .env.example .env
-make db                  # = docker compose up -d db
+make db
 uv run alembic upgrade head
 uv run fastapi dev app/main.py
 ```
 
-헬스체크: `GET /api/v1/health`, `GET /api/v1/health/db`
+## API
 
-예시 데이터가 필요하면 `make seed` (로컬은 `uv run python -m app.db.seed`). 임시 인증은 `X-User-Id` 헤더: 1=작업자 김현장, 2=관리자 김관리.
+모든 경로 앞에 `/api/v1`이 붙습니다. 요청·응답 상세는 Swagger와 노션 API 명세서를 보세요.
 
-> `app_test` DB가 없다는 에러가 나면 예전 DB 볼륨이 남아 있는 것. `docker compose down -v` 후 다시 실행 (로컬 DB 데이터 삭제됨).
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| POST | `/files` | 사진 업로드 (multipart) |
+| GET | `/files/{id}?exp=&sig=` | 사진 보기 (서명 URL, 인증 헤더 없이 `<img src>`에 사용) |
+| POST | `/reports` | 제보 제출 (작업자) |
+| GET | `/reports` | 제보 목록 (`status`, `q`, `from`, `to`, `page`, `size`) |
+| GET | `/reports/{id}` | 제보 상세 (`id`는 `R-001` 형식 코드) |
+| GET | `/reports/{id}/timeline` | 진행 타임라인 |
+| GET | `/health`, `/health/db`, `/health/ai` | 상태 확인 |
 
-## 프로젝트 구조 (도메인별)
+공통 형식
 
-```
-app/
-  main.py            # FastAPI 앱, 라우터 등록
-  core/config.py     # 환경설정 (.env)
-  db/
-    base.py          # ORM Base
-    session.py       # 비동기 세션, DbSession 의존성
-  health/router.py   # 헬스체크
-  <domain>/          # 예: users/
-    router.py        # API 엔드포인트
-    schemas.py       # Pydantic 요청/응답 스키마
-    service.py       # 비즈니스 로직
-    models.py        # SQLAlchemy 모델
-alembic/             # DB 마이그레이션
-tests/
-```
+- 에러: `{ "error": { "code": "NOT_FOUND", "message": "제보를 찾을 수 없습니다." } }`. 요청 검증 실패는 400 `VALIDATION_ERROR`입니다.
+- 목록: `{ "items": [...], "page": 1, "size": 10, "total": 42 }`
+- 시간: 한국 시간(KST)으로 내려갑니다. 예) `2026-11-30T10:20:00+09:00`
+- 사용자: `{ "id": 1, "name": "김현장" }`
 
-### 새 도메인 추가하기
-1. `app/<domain>/` 에 `router.py`, `schemas.py`, `service.py`, `models.py` 작성
-2. `app/main.py` 에서 `api_router.include_router(...)` 로 라우터 등록
-3. 모델이 있다면 `app/db/models.py` 에 모델 import 추가 후
-   `uv run alembic revision --autogenerate -m "메시지"` → `uv run alembic upgrade head`
+## AI 보고서
 
-## 자주 쓰는 명령어
+보고서 양식(`app/ai_reports/schemas.py`)은 아래 기준을 따릅니다.
 
-```bash
-make up / make down / make logs      # Docker 개발 환경
-make test                            # 로컬 테스트 (DB 컨테이너 필요)
-make test-docker                     # 컨테이너 안에서 테스트
-make revision m="add something"      # 마이그레이션 생성 (Docker 환경)
-make lint                            # ruff 린트 + 포맷
-make seed                            # 시드 데이터 (기존 데이터 삭제 후 재입력)
-uv add <패키지>                       # 의존성 추가 (dev는 --dev) → Docker는 make up 으로 재빌드
-```
+- 산업안전보건법 제36조, 고용노동부 고시 「사업장 위험성평가에 관한 지침」: 유해·위험요인 파악 → 위험성 결정 → 감소대책 순서
+- KOSHA GUIDE 「4M 리스크 평가 기법」: 위험요인을 설비·작업환경·사람·관리로 분류하고, 위험성은 가능성 × 중대성으로 판단
+- 산업재해 발생 형태 분류: 예상 사고 유형
+
+보고서 항목: 사진 확인, 제보 요약, 관찰 내용, 유해·위험요인(4M), 위험성 판단, 즉시 조치 권고, 현장 확인 사항, 판단 한계
+
+생성 방식
+
+- **2단계로 호출합니다.** 사진과 작업자 설명을 한 번에 보내면, 8B 모델이 설명에만 있는 내용을 사진에서 본 것처럼 썼습니다. 그래서 ① 사진만 보고 묘사한 뒤 ② 그 묘사와 제보 내용으로 보고서를 씁니다. 사진과 설명이 다르면 `photo_matches=false`로 표시합니다.
+- 각 단계의 응답은 JSON 스키마로 형태를 강제하고, 저장하기 전에 다시 검증합니다.
+- 위험성 수준(`risk.level`)은 AI가 정하지 않습니다. 가능성 × 중대성으로 서버가 계산합니다.
+- AI 보고서는 초안입니다. 관리자가 검토하고 수정해서 확정합니다.
+- 모델은 M4 16GB Mac에서 돌아가는 크기로 골랐습니다 (`qwen3-vl:8b-instruct`). 다른 모델은 `.env`의 `OLLAMA_MODEL`로 바꿉니다.
 
 ## 테스트
-- 실제 PostgreSQL 테스트 DB(`app_test`)를 쓴다.
-- `tests/conftest.py` 픽스처
-  - `db`: 테스트마다 트랜잭션을 열고 끝나면 롤백 (데이터 안 남음)
-  - `client`: `get_db`를 테스트 세션으로 바꾼 httpx 클라이언트
+
+```bash
+make db        # DB 컨테이너 실행
+make test      # = uv run pytest
+make lint      # ruff
+```
+
+- API 통합 테스트입니다. 실제 앱을 호출하고, DB는 실제 PostgreSQL(`app_test`)을 씁니다. 테스트마다 롤백합니다.
+- VLM은 가짜 생성기(`FakeGenerator`)로 바꿔서 실제 모델을 부르지 않습니다.
+- 그 밖의 명령어(`Makefile`)와 테스트 작성 규칙은 [AGENTS.md](AGENTS.md)를 보세요.
