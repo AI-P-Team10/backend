@@ -14,10 +14,14 @@
 
 import hashlib
 import hmac
+import io
 import time
 import uuid
 from datetime import datetime
 
+import anyio
+from PIL import Image, ImageOps
+from pillow_heif import register_heif_opener
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,13 +32,15 @@ from app.files.models import File
 from app.files.storage import Storage
 from app.users.models import User
 
-# 허용 형식: MIME → 저장 확장자
+# 허용 형식: MIME → 저장 확장자. HEIC 는 업로드할 때 JPEG 로 바꿔 저장한다 (heic_to_jpeg)
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": ".jpg",
     "image/png": ".png",
     "image/webp": ".webp",
     "image/heic": ".heic",
 }
+register_heif_opener()  # Pillow 로 HEIC 를 열 수 있게
+
 _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 
 
@@ -64,7 +70,8 @@ def file_url(file_id: int, now: float | None = None) -> str:
 
 def verify_file_signature(file_id: int, exp: int, sig: str) -> None:
     """만료 시각이 지났거나 서명이 틀리면 403. compare_digest 는 타이밍 공격을 막는 비교."""
-    if exp < time.time() or not hmac.compare_digest(sig, _sign(file_id, exp)):
+    # bytes 로 비교한다. str 끼리 비교하면 sig 에 ASCII 가 아닌 문자가 있을 때 TypeError(500)가 난다
+    if exp < time.time() or not hmac.compare_digest(sig.encode(), _sign(file_id, exp).encode()):
         raise AppError(ErrorCode.FORBIDDEN, "사진 링크가 만료되었거나 올바르지 않습니다.")
 
 
@@ -84,6 +91,16 @@ def detect_image_mime(data: bytes) -> str | None:
     return None
 
 
+def heic_to_jpeg(data: bytes) -> bytes:
+    """HEIC(아이폰 기본 형식)를 JPEG 로 바꾼다. 크롬·엣지·파이어폭스는 <img> 로 HEIC 를 못 보여준다.
+    EXIF 회전을 반영하고, 위치 정보 등 EXIF 는 버린다."""
+    with Image.open(io.BytesIO(data)) as img:
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=90)
+        return out.getvalue()
+
+
 async def create_file(db: AsyncSession, storage: Storage, *, uploader: User, data: bytes) -> File:
     """사진을 저장하고 files 행을 만든다. 제보 등에 연결(report_id 등)은 각 API에서 한다."""
     # 1. 검사: 크기 → 형식 (확장자·Content-Type 은 조작 가능하므로 실제 바이트로 판별)
@@ -93,6 +110,13 @@ async def create_file(db: AsyncSession, storage: Storage, *, uploader: User, dat
     mime = detect_image_mime(data)
     if mime is None:
         raise AppError(ErrorCode.UNSUPPORTED_FILE, "JPG, PNG, WEBP, HEIC 사진만 올릴 수 있습니다.")
+    if mime == "image/heic":
+        # 브라우저에서 바로 보이도록 JPEG 로 저장한다 (CPU 작업이라 스레드에서)
+        try:
+            data = await anyio.to_thread.run_sync(heic_to_jpeg, data)
+        except Exception as e:
+            raise AppError(ErrorCode.UNSUPPORTED_FILE, "HEIC 사진을 읽을 수 없습니다.") from e
+        mime = "image/jpeg"
 
     # 2. 저장소에 저장. 파일명은 원본 이름 대신 무작위 uuid (충돌·경로 조작 방지), 월별 폴더
     key = f"{datetime.now(KST):%Y/%m}/{uuid.uuid4().hex}{ALLOWED_IMAGE_TYPES[mime]}"

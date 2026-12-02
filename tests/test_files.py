@@ -1,9 +1,12 @@
+import io
 import time
 
 import pytest
+from PIL import Image
+from pydantic import ValidationError
 from sqlalchemy import select
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.db.seed import seed
 from app.files.models import File
 from app.files.service import detect_image_mime, file_url
@@ -179,3 +182,59 @@ async def test_report_detail_photo_url_is_viewable(client, db, storage, seeded):
 
     assert res.status_code == 200
     assert res.content == JPEG
+
+
+# ── HEIC 변환, 잘못된 서명, 비밀키 ─────────────────────────
+
+
+def make_heic() -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (40, 30), "red").save(out, format="HEIF")
+    return out.getvalue()
+
+
+async def test_heic_upload_is_stored_as_jpeg(client, db, storage, seeded):
+    """아이폰 HEIC 는 크롬 등 브라우저 <img> 에서 안 보여서 JPEG 로 바꿔 저장한다."""
+    res = await client.post(
+        "/api/v1/files",
+        headers=WORKER,
+        files={"file": ("IMG_0001.heic", make_heic(), "image/heic")},
+    )
+
+    assert res.status_code == 201
+    assert res.json()["mime"] == "image/jpeg"
+    file = await db.get(File, res.json()["id"])
+    assert file.path.endswith(".jpg")
+    assert file.size == len(await storage.read(file.path))
+
+    viewed = await client.get(f"/api/v1{res.json()['url']}")
+    assert viewed.headers["content-type"] == "image/jpeg"
+    with Image.open(io.BytesIO(viewed.content)) as img:
+        assert img.format == "JPEG" and img.size == (40, 30)
+
+
+async def test_broken_heic_rejected(client, seeded):
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("x.heic", HEIC, "image/heic")}
+    )
+
+    assert res.status_code == 415
+    assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
+
+
+async def test_non_ascii_signature_rejected_not_500(client, seeded):
+    uploaded = await _upload(client)
+
+    res = await client.get(f"/api/v1/files/{uploaded['id']}?exp=9999999999&sig=한글")
+
+    assert res.status_code == 403
+
+
+def test_deploy_refuses_dev_file_url_secret():
+    with pytest.raises(ValidationError, match="FILE_URL_SECRET"):
+        Settings(ENV="production")
+    with pytest.raises(ValidationError, match="FILE_URL_SECRET"):
+        Settings(ENV="production", FILE_URL_SECRET="short")
+
+    assert Settings(ENV="production", FILE_URL_SECRET="x" * 32).ENV == "production"
+    assert Settings(ENV="local").FILE_URL_SECRET  # 로컬은 개발용 기본값 허용
