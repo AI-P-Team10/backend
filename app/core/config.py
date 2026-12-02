@@ -14,6 +14,8 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app"
     TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app_test"
+    # true 면 실행되는 SQL 을 로그로 출력한다 (EXPLAIN ANALYZE 할 쿼리 확인용). 평소에는 false
+    SQL_ECHO: bool = False
 
     # 업로드 파일 저장 위치 (로컬 저장소 기준, 프로젝트 루트 기준 상대 경로 가능)
     UPLOAD_DIR: str = "uploads"

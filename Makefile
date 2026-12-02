@@ -1,4 +1,4 @@
-.PHONY: up up-ollama up-gpu pull-model down logs db test test-docker migrate revision lint shell seed
+.PHONY: up up-ollama up-gpu pull-model down logs db test test-docker migrate revision lint shell psql seed
 
 OLLAMA_MODEL ?= qwen3-vl:8b-instruct
 OLLAMA_IN_DOCKER = DOCKER_OLLAMA_HOST=http://ollama:11434
@@ -41,6 +41,9 @@ lint:          ## 린트 + 포맷
 
 shell:         ## API 컨테이너 셸
 	docker compose exec api sh
+
+psql:          ## 개발 DB 접속 (EXPLAIN ANALYZE 실행용)
+	docker compose exec db psql -U postgres -d app
 
 seed:          ## 시드 데이터 다시 넣기 (기존 데이터 삭제!)
 	docker compose exec api python -m app.db.seed
