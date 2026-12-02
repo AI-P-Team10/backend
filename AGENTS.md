@@ -26,6 +26,7 @@ make test-docker                          # 컨테이너 안에서 테스트
 uv run alembic revision --autogenerate -m "..."   # 마이그레이션 생성
 make lint                                 # ruff 린트/포맷
 make seed                                 # 시드 데이터 다시 넣기 (기존 데이터 삭제)
+make psql                                 # 개발 DB 접속 (EXPLAIN ANALYZE 실행)
 ```
 
 ## 작업 흐름: 이슈 → 브랜치 → PR
@@ -152,8 +153,32 @@ tests/               # app 구조를 따라 test_<domain>.py
 
 ### 테스트
 - 새 API에는 `tests/test_<domain>.py` 테스트를 함께 작성한다.
-- `client` 픽스처로 API를 호출하고, `db` 픽스처로 데이터를 준비한다. 테스트마다 롤백되므로 정리 코드는 필요 없다.
-- 테스트는 실제 PostgreSQL(`app_test`)에서 돈다. SQLite로 대체하지 않는다.
+- 테스트는 단위 테스트가 아니라 **API 통합 테스트**가 기본이다. `client` 픽스처로 실제 앱(라우터 → 서비스 → DB)을 호출한다.
+  - 계산만 하는 순수 함수(예: `risk_level`, `file_url`)는 함수를 직접 부르는 단위 테스트로 쓴다.
+- 의존성 처리 (`tests/conftest.py`)
+
+  | 의존성 | 테스트에서 | 이유 |
+  |---|---|---|
+  | DB | **실제 PostgreSQL 컨테이너**의 `app_test` DB. 테스트마다 트랜잭션을 열고 끝나면 롤백 | 쿼리·제약조건·시간대가 운영과 같아야 함. **SQLite로 대체하지 않는다** |
+  | VLM(Ollama) | `FakeGenerator`로 교체 (`generator` 픽스처, `generator.error = "..."`로 실패 흉내) | 느리고(약 40초) 결과가 매번 다름 |
+  | 사진 저장소 | 테스트마다 임시 폴더(`tmp_path`)의 `LocalStorage` | 실제 `uploads/`를 건드리지 않음 |
+  | 백그라운드 세션 | 테스트 `db` 세션을 그대로 넘김 | 롤백 범위 안에서 결과를 확인 |
+
+- 실행: `make db`로 DB 컨테이너를 띄운 뒤 `make test`. 로컬에 uv가 없으면 `make test-docker`.
+- `db` 픽스처로 데이터를 준비한다 (보통 `seed(db)`). 테스트마다 롤백되므로 정리 코드는 필요 없다.
+
+### 쿼리 실행 계획 (EXPLAIN ANALYZE)
+- **새 쿼리를 추가하거나 바꾼 PR에는 `EXPLAIN ANALYZE` 결과를 PR 본문 「쿼리 실행 계획」에 붙인다** (복사해 붙이거나 캡처).
+  - 대상: 목록·검색·집계처럼 조건, 조인, 정렬이 있는 쿼리. `db.get(Model, id)` 같은 기본 키 조회는 생략해도 된다.
+- 방법
+  1. `.env`에 `SQL_ECHO=true`를 넣고 서버를 다시 띄운 뒤 API를 호출하면, 실행된 SQL과 파라미터가 로그(`make logs`)에 찍힌다.
+  2. `make psql`로 개발 DB에 접속해 파라미터(`$1` 등)를 실제 값으로 바꿔 실행한다.
+     ```sql
+     EXPLAIN (ANALYZE, BUFFERS) SELECT ... ;
+     ```
+  3. 결과 전체와 한 줄 해석(어떤 인덱스를 쓰는지, Seq Scan이면 왜 괜찮은지)을 PR에 적는다.
+- 시드 데이터는 몇 건뿐이라 PostgreSQL이 인덱스 대신 Seq Scan을 고르는 게 정상이다. 인덱스를 탈 수 있는지 보려면 같은 세션에서 `SET enable_seqscan = off;` 후 다시 실행한 결과도 붙인다.
+- 실행 계획에서 큰 테이블 Seq Scan, 정렬용 인덱스 없음 등이 보이면 인덱스가 필요한지 PR에 적고, 모델 변경은 「DB 모델 변경 요청」 이슈로 요청한다.
 
 ### 일반
 - 함수 시그니처에는 타입 힌트를 필수로 단다. 라인 길이는 100이다 (ruff 설정 따름).
@@ -164,6 +189,7 @@ tests/               # app 구조를 따라 test_<domain>.py
 ## 커밋/PR 전 체크리스트
 - [ ] `uv run ruff check . && uv run ruff format --check .` 통과
 - [ ] `uv run pytest` 통과
+- [ ] 쿼리를 추가·변경했으면 `EXPLAIN ANALYZE` 결과를 PR 본문에 첨부
 - [ ] 의존성을 바꿨으면 `pyproject.toml`과 `uv.lock`을 함께 커밋
 - [ ] 모델을 바꿨으면 마이그레이션 파일 포함
 - [ ] 새 환경변수가 있으면 `.env.example` 반영
