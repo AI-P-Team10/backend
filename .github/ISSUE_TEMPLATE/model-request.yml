@@ -1,0 +1,30 @@
+name: DB 모델 변경 요청
+description: 테이블·컬럼 추가나 변경을 모델 담당자(한하람)에게 요청한다
+title: "model: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        DB 모델(`models.py`)과 마이그레이션은 한하람만 수정합니다. 필요한 변경을 적어 주면 마이그레이션까지 반영합니다.
+  - type: input
+    id: api
+    attributes:
+      label: 필요한 API
+      placeholder: PATCH /me (내 정보 수정)
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: 변경 내용
+      description: 테이블, 컬럼 이름, 타입, null 허용, 기본값
+      placeholder: |
+        users.notify_status_change  boolean  not null  default true
+        users.notify_info_request   boolean  not null  default true
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 이유
+      description: "명세서·화면 근거 (예: W12 알림 설정)"

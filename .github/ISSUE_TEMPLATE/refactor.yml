@@ -1,0 +1,26 @@
+name: 리팩터링
+description: 동작은 그대로 두고 코드 구조를 개선한다
+title: "refactor: "
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: 이유
+      description: 지금 코드의 문제 (중복, 읽기 어려움, 레이어 규칙 위반 등)
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 범위
+      description: 바꿀 파일·함수. 다른 담당 영역이 포함되면 담당자에게 먼저 알린다.
+      placeholder: app/reports/service.py 의 조회 쿼리를 get_viewable_report 로 통일
+    validations:
+      required: true
+  - type: textarea
+    id: todo
+    attributes:
+      label: 할 일
+      value: |
+        - [ ] 
+        - [ ] 기존 테스트 통과 확인 (API 응답이 바뀌면 리팩터링이 아니다)

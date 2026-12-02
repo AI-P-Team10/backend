@@ -1,0 +1,28 @@
+name: 설정·환경
+description: 의존성, Docker, 설정값, 개발 도구 등 기능 외 작업
+title: "chore: "
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: 목적
+      placeholder: Ollama 연동용 환경변수 추가, httpx 의존성 추가
+    validations:
+      required: true
+  - type: textarea
+    id: todo
+    attributes:
+      label: 할 일
+      value: |
+        - [ ] 
+    validations:
+      required: true
+  - type: checkboxes
+    id: impact
+    attributes:
+      label: 팀원에게 영향
+      description: 해당하면 체크하고, 머지 후 팀원에게 알린다
+      options:
+        - label: "의존성 변경 → `uv sync` 또는 `make up` 다시 실행 필요"
+        - label: "환경변수 추가 → `.env` 갱신 필요"
+        - label: "Docker 설정 변경 → `make down && make up` 필요"

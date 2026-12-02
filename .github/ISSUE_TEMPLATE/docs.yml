@@ -1,0 +1,12 @@
+name: 문서
+description: AGENTS.md, README, 주석 등 문서 수정
+title: "docs: "
+labels: ["documentation"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 내용
+      description: 무엇을 왜 고치는지. 규칙(AGENTS.md)을 바꾸면 팀원과 먼저 합의한다.
+    validations:
+      required: true
