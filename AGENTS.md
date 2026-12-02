@@ -40,6 +40,8 @@ make lint                                 # ruff 린트/포맷
 app/
   main.py            # FastAPI 앱 생성, 미들웨어, 라우터 등록 (/api/v1)
   core/config.py     # Settings (.env에서 읽음) — 설정값은 반드시 여기서 가져온다
+  core/errors.py     # 공통 에러 형식 (AppError, ErrorCode)
+  auth/dependencies.py  # get_current_user, CurrentUser, ManagerUser, WorkerUser
   db/
     base.py          # ORM Base, naming convention, str_enum 헬퍼
     models.py        # 전체 모델 등록 (Alembic autogenerate용)
@@ -71,7 +73,13 @@ tests/               # app 구조를 따라 test_<domain>.py
 - 의존성은 `Annotated` 방식으로 쓴다: `db: DbSession` (ruff B008 때문에 `= Depends(...)` 기본값 방식은 쓰지 않는다)
 - 라우터는 `APIRouter(prefix="/<domain>s", tags=["<domain>"])`로 만든다. URL은 복수형 소문자, 단어는 하이픈으로 잇는다.
 - 응답에는 `response_model` 또는 반환 타입 힌트를 지정한다. ORM 객체를 그대로 반환하지 말고 스키마로 변환한다.
-- 에러는 `HTTPException(status_code=..., detail="...")`로 던진다. 상태코드는 의미에 맞게 쓴다 (생성 201, 없음 404, 권한 403 등).
+- 에러는 `HTTPException` 대신 `AppError(ErrorCode.NOT_FOUND, "제보를 찾을 수 없습니다.")`로 던진다 (`app/core/errors.py`).
+  - 응답은 항상 `{ "error": { "code", "message" } }` 형식이다. 요청 검증 실패는 400 `VALIDATION_ERROR`로 내려간다.
+  - 새 에러 코드가 필요하면 `ErrorCode`와 `DEFAULT_STATUS`에 추가한다.
+- 인증은 `app/auth/dependencies.py`의 의존성을 쓴다.
+  - `user: CurrentUser` (로그인 사용자), `user: ManagerUser` / `user: WorkerUser` (역할 제한, 아니면 403)
+  - [임시] 로그인 완성 전까지 `X-User-Id` 헤더로 사용자를 지정한다. Swagger에서도 헤더 입력칸으로 테스트할 수 있다.
+  - `get_current_user`의 이름과 반환 타입은 유지하고, 로그인 구현 시 내부만 JWT로 바꾼다.
 
 ### 스키마 (Pydantic v2)
 - 이름은 `<Model>Create`, `<Model>Update`, `<Model>Response` 형식으로 짓는다.

@@ -1,10 +1,18 @@
+import logging
+
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
+from app.core.errors import register_exception_handlers
 from app.health.router import router as health_router
 
-app = FastAPI(title=settings.APP_NAME, debug=settings.DEBUG)
+logging.basicConfig(level=logging.INFO)
+
+# debug=True 면 Starlette 가 500 에러를 HTML 트레이스백으로 내려 공통 에러 형식이 깨진다.
+# 트레이스백은 로그로 확인한다.
+app = FastAPI(title=settings.APP_NAME)
+register_exception_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
