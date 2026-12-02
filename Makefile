@@ -1,4 +1,4 @@
-.PHONY: up down logs db test test-docker migrate revision lint shell
+.PHONY: up down logs db test test-docker migrate revision lint shell seed
 
 up:            ## API + DB 개발 환경 실행 (http://localhost:8000/docs)
 	docker compose up -d --build
@@ -29,3 +29,6 @@ lint:          ## 린트 + 포맷
 
 shell:         ## API 컨테이너 셸
 	docker compose exec api sh
+
+seed:          ## 시드 데이터 다시 넣기 (기존 데이터 삭제!)
+	docker compose exec api python -m app.db.seed

@@ -20,6 +20,7 @@ make test                                 # 테스트 (DB 컨테이너 필요) =
 make test-docker                          # 컨테이너 안에서 테스트
 uv run alembic revision --autogenerate -m "..."   # 마이그레이션 생성
 make lint                                 # ruff 린트/포맷
+make seed                                 # 시드 데이터 다시 넣기 (기존 데이터 삭제)
 ```
 
 ## 작업 흐름: 이슈 → 브랜치 → PR
@@ -80,6 +81,27 @@ tests/               # app 구조를 따라 test_<domain>.py
   - `user: CurrentUser` (로그인 사용자), `user: ManagerUser` / `user: WorkerUser` (역할 제한, 아니면 403)
   - [임시] 로그인 완성 전까지 `X-User-Id` 헤더로 사용자를 지정한다. Swagger에서도 헤더 입력칸으로 테스트할 수 있다.
   - `get_current_user`의 이름과 반환 타입은 유지하고, 로그인 구현 시 내부만 JWT로 바꾼다.
+
+### 제보 상태·타임라인 (필수)
+- 제보 상태는 **반드시 `change_status(report, ReportStatus.X)`로만** 바꾼다 (`app/reports/status.py`). `report.status = ...` 직접 대입 금지.
+  - 순서: unreviewed → reviewing → in_progress → done. 건너뛰기는 되고 되돌리기와 완료 후 변경은 409 `INVALID_STATE`.
+  - 확인 시각(`acknowledged_at`)과 완료 시각(`completed_at`)은 이 함수가 기록한다.
+- 타임라인은 **반드시 `add_event(db, report_id=..., type=EventType.X, ...)`로만** 남긴다 (`app/timeline/service.py`).
+  - `change_status()`는 이벤트를 남기지 않으므로, 상황에 맞는 이벤트(ACKNOWLEDGED, COMPLETED 등)를 직접 기록한다.
+- 두 함수 모두 commit하지 않는다. 호출한 쪽에서 한 번에 commit한다.
+
+### 시드 데이터
+- `app/db/seed.py`: Figma 예시 기준. 실행하면 전체 데이터를 지우고 다시 넣는다.
+- 임시 인증용 사용자 ID: `1`=김현장(worker), `2`=김관리(manager), `3`=이작업(worker)
+- 제보 R-001(검토 중, AI v2, 추가 정보 답변), R-002(검토 중), R-003(미확인), R-004(완료, 조치 기록)
+- 테이블이나 예시 데이터가 바뀌면 시드도 같이 고친다.
+
+### 담당 영역
+- 도메인 폴더 단위로 담당한다. 자기 담당 폴더만 수정하고, 다른 영역이 필요하면 담당자에게 요청한다.
+  - 한하람: `reports`, `ai_reports`, `info_requests`, `files`, 공통(`core`, `db`, `timeline`)
+  - 백엔드 팀원: `auth`, `users`, `master`(위치·설비), `dashboard`, `actions`
+- **DB 모델(`models.py`)과 마이그레이션은 한하람만 수정한다.** 필드가 필요하면 요청한다.
+- `app/main.py` 라우터 등록은 각자 자기 라우터 한 줄만 추가한다.
 
 ### 스키마 (Pydantic v2)
 - 이름은 `<Model>Create`, `<Model>Update`, `<Model>Response` 형식으로 짓는다.
