@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     FILE_URL_SECRET: str = "dev-only-file-url-secret"
     FILE_URL_TTL_SECONDS: int = 3600  # 서명 URL 유효 시간 (실제로는 1~2배 사이)
 
+    # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
+    OLLAMA_HOST: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "qwen3-vl:8b"
+
 
 @lru_cache
 def get_settings() -> Settings:

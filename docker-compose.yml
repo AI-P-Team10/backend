@@ -28,6 +28,10 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/app
       TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/app_test
+      # 기본값은 호스트에서 직접 띄운 Ollama (Mac). `make up-ollama`는 ollama 컨테이너로 바꾼다.
+      OLLAMA_HOST: ${DOCKER_OLLAMA_HOST:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # Linux에서도 host.docker.internal 사용
     ports:
       - "8000:8000"
     volumes:
@@ -36,5 +40,16 @@ services:
       db:
         condition: service_healthy
 
+  # Windows/Linux용. Mac에서는 Docker 안의 Ollama가 GPU(Metal)를 못 써서 CPU로만 돌므로 띄우지 않는다.
+  # `make up-ollama`(CPU) / `make up-gpu`(NVIDIA) 로만 실행된다.
+  ollama:
+    image: ollama/ollama:${OLLAMA_IMAGE_TAG:-latest}   # Qwen3-VL은 Ollama 0.12.7 이상 필요
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+
 volumes:
   pgdata:
+  ollama-models:

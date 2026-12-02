@@ -1,10 +1,22 @@
-.PHONY: up down logs db test test-docker migrate revision lint shell seed
+.PHONY: up up-ollama up-gpu pull-model down logs db test test-docker migrate revision lint shell seed
 
-up:            ## API + DB 개발 환경 실행 (http://localhost:8000/docs)
+OLLAMA_MODEL ?= qwen3-vl:8b
+OLLAMA_IN_DOCKER = DOCKER_OLLAMA_HOST=http://ollama:11434
+
+up:            ## API + DB 개발 환경 실행 (http://localhost:8000/docs). Ollama는 호스트에서 직접 실행 (Mac)
 	docker compose up -d --build
 
-down:          ## 컨테이너 중지
-	docker compose down
+up-ollama:     ## API + DB + Ollama(CPU) 실행 (Windows/Linux)
+	$(OLLAMA_IN_DOCKER) docker compose --profile ollama up -d --build
+
+up-gpu:        ## API + DB + Ollama(NVIDIA GPU) 실행 (Windows/Linux)
+	$(OLLAMA_IN_DOCKER) docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile ollama up -d --build
+
+pull-model:    ## Ollama 컨테이너에 모델 받기 (처음 한 번): make pull-model OLLAMA_MODEL=qwen3-vl:8b
+	docker compose --profile ollama exec ollama ollama pull $(OLLAMA_MODEL)
+
+down:          ## 컨테이너 중지 (Ollama 포함)
+	docker compose --profile ollama down
 
 logs:          ## API 로그 보기
 	docker compose logs -f api
