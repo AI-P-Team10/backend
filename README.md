@@ -77,3 +77,4 @@ uv add <패키지>                       # 의존성 추가 (dev는 --dev) → D
 - `tests/conftest.py` 픽스처
   - `db`: 테스트마다 트랜잭션을 열고 끝나면 롤백 (데이터 안 남음)
   - `client`: `get_db`를 테스트 세션으로 바꾼 httpx 클라이언트
+- PR을 올리면 GitHub Actions(`.github/workflows/ci.yml`)가 ruff와 pytest를 자동으로 실행한다.

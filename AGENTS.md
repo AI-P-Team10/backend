@@ -24,15 +24,16 @@ make seed                                 # 시드 데이터 다시 넣기 (기�
 ```
 
 ## 작업 흐름: 이슈 → 브랜치 → PR
-1. **이슈 생성**: 작업 전에 GitHub 이슈부터 만든다. 목적과 할 일 체크리스트를 적는다.
+1. **이슈 생성**: 작업 전에 GitHub 이슈부터 만든다. 템플릿(기능 추가 / 버그)을 골라 목적과 할 일 체크리스트를 적는다.
+   - `gh issue create`(CLI·AI 에이전트)로 만들 때도 템플릿 항목(목적, 할 일)을 본문에 똑같이 채운다.
 2. **브랜치 생성**: 최신 `main`에서 `<type>/<이슈번호>-<짧은-설명>` 형식으로 만든다.
    - 예: `feat/12-user-signup`, `fix/15-login-500`, `chore/1-initial-setup`
    - type: `feat` `fix` `refactor` `chore` `docs` `test`
 3. **커밋**: Conventional Commits 형식 + 한국어 설명
    - `feat: 회원가입 API 추가`, `fix: 로그인 시 500 에러 수정`
    - 하나의 커밋에는 하나의 논리적 변경만 담는다.
-4. **PR**: `main` 대상으로 연다. 제목은 커밋 규칙과 같은 형식이고, 본문에 `Closes #<이슈번호>`를 넣는다.
-   - 본문에는 개요, 변경 내용, 확인 방법을 적는다.
+4. **PR**: `main` 대상으로 연다. 제목은 커밋 규칙과 같은 형식이고, 본문은 PR 템플릿(`.github/pull_request_template.md`)을 채운다. `Closes #<이슈번호>` 필수.
+   - PR을 올리면 **CI**(`.github/workflows/ci.yml`)가 ruff와 pytest를 자동으로 돌린다. 실패하면 머지하지 않는다.
    - 머지는 리뷰를 거친 뒤 사람이 한다. **`main`에 직접 push하지 않는다.**
 5. AI 도구의 Co-Authored-By나 "Generated with ..." 문구는 커밋과 PR에 넣지 않는다.
 
