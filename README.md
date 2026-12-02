@@ -55,7 +55,7 @@ tests/
 ### 새 도메인 추가하기
 1. `app/<domain>/` 에 `router.py`, `schemas.py`, `service.py`, `models.py` 작성
 2. `app/main.py` 에서 `api_router.include_router(...)` 로 라우터 등록
-3. 모델이 있다면 `alembic/env.py` 에 `from app.<domain> import models` 추가 후
+3. 모델이 있다면 `app/db/models.py` 에 모델 import 추가 후
    `uv run alembic revision --autogenerate -m "메시지"` → `uv run alembic upgrade head`
 
 ## 자주 쓰는 명령어
