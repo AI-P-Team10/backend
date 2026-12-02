@@ -8,11 +8,16 @@ AI-P Team10 백엔드 저장소. 이 문서는 팀원과 AI 코딩 에이전트(
 - FastAPI, pydantic-settings
 - PostgreSQL + SQLAlchemy 2.0 **async** (asyncpg) + Alembic
 - pytest(+pytest-asyncio, httpx), ruff
+- VLM: Ollama (`settings.OLLAMA_HOST`, `settings.OLLAMA_MODEL`, 기본 `qwen3-vl:8b`)
+  - Mac: Docker 안의 Ollama는 GPU(Metal)를 못 쓴다. Ollama 앱을 호스트에서 직접 실행하고 `make up`을 쓴다 (API 컨테이너가 `host.docker.internal:11434`로 접속).
+  - Windows/Linux: `make up-ollama`(CPU) 또는 `make up-gpu`(NVIDIA)로 Ollama 컨테이너까지 띄우고, 처음 한 번 `make pull-model`.
 
 ## 자주 쓰는 명령어
 ```bash
 make up                                   # Docker로 API + DB 실행 (자동 마이그레이션·reload)
-make down / make logs                     # 중지 / API 로그
+make up-ollama / make up-gpu              # + Ollama 컨테이너 (Windows/Linux, CPU / NVIDIA GPU)
+make pull-model                           # Ollama 컨테이너에 모델 받기 (처음 한 번)
+make down / make logs                     # 중지 (Ollama 포함) / API 로그
 make db                                   # DB만 실행 (로컬 uv 개발 시)
 uv sync                                   # 로컬 의존성 설치
 uv run fastapi dev app/main.py            # 로컬 개발 서버 (http://localhost:8000/docs)
