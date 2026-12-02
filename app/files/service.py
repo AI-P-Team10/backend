@@ -116,11 +116,15 @@ async def get_attachable_files(db: AsyncSession, uploader: User, file_ids: list[
     """제보·추가 정보·조치에 붙일 사진을 확인한다 (흐름 2단계).
 
     본인이 올렸고 아직 어디에도 연결되지 않은 사진만 허용한다.
+    사진 행을 잠근다(FOR UPDATE): 같은 사진으로 동시에 두 번 제출하면 두 번째 요청은 첫 번째가
+    commit 할 때까지 기다렸다가 '이미 연결됨'을 보고 400 이 된다 (두 제보가 같은 사진을 갖지 않게).
     요청 순서를 유지하고 중복 id 는 한 번만 센다.
     연결(report_id 등 채우기)은 호출한 쪽에서 한다.
     """
     ids = list(dict.fromkeys(file_ids))
-    rows = await db.scalars(select(File).where(File.id.in_(ids)))
+    rows = await db.scalars(
+        select(File).where(File.id.in_(ids)).order_by(File.id).with_for_update()
+    )
     found = {f.id: f for f in rows}
     for file_id in ids:
         file = found.get(file_id)

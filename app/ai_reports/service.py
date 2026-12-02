@@ -6,6 +6,7 @@
     2. VLM 호출      약 45초. 이 동안 DB 연결을 붙잡지 않는다
     3. 결과 저장     성공: ai_reports 새 버전, 제보 제목 갱신, succeeded, AI_REPORT_GENERATED
                     실패: failed, ai_error, AI_REPORT_FAILED
+    어느 단계에서 예외가 나도 failed 로 기록한다 (pending 에 멈추지 않게)
   서버가 재시작되면 BackgroundTasks 가 사라지므로, 시작 시 pending 제보를 다시 생성한다 (main.py).
 
 VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성한다 (_lock).
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai_reports.generator import GenerationError, ReportGenerator, ReportInput
 from app.ai_reports.models import AiReport, AiReportSource
+from app.ai_reports.schemas import AiReportContent
 from app.files.models import File, FileKind
 from app.files.storage import Storage
 from app.reports.models import AiStatus, Report
@@ -44,26 +46,20 @@ async def generate_ai_report(
     generator: ReportGenerator,
     storage: Storage,
 ) -> None:
+    """어느 단계에서 실패해도 제보가 pending 으로 남지 않게 한다 (화면이 '생성 중'에 멈추지 않도록).
+    - 2단계(VLM) 실패: GenerationError 메시지를 그대로 ai_error 에 남긴다
+    - 1·3단계(DB) 실패: 새 세션으로 failed 를 기록한다. 이것도 실패하면 로그만 남기고,
+      제보는 pending 이라 서버 재시작 시 다시 생성된다
+    """
     async with _generation_lock():
-        # 1. 입력 읽기
-        async with session_factory() as db:
-            report = await db.get(Report, report_id)
-            if report is None or report.ai_status != AiStatus.PENDING:
-                return  # 이미 처리됐거나 없는 제보
-            photos = (
-                await db.scalars(
-                    select(File)
-                    .where(File.report_id == report_id, File.kind == FileKind.ORIGINAL)
-                    .order_by(File.sort_order, File.id)
-                )
-            ).all()
-            paths = [p.path for p in photos]
-            data = ReportInput(
-                images=[],
-                location=report.location_text,
-                equipment=report.equipment_text,
-                description=report.description,
-            )
+        try:
+            data, paths = await _read_input(report_id, session_factory)
+        except Exception:
+            logger.exception("AI 보고서 입력 읽기 실패 (report_id=%s)", report_id)
+            await _mark_failed(report_id, session_factory, "AI 보고서 입력을 읽지 못했습니다.")
+            return
+        if data is None:
+            return  # 이미 처리됐거나 없는 제보
 
         # 2. VLM 호출
         try:
@@ -75,50 +71,105 @@ async def generate_ai_report(
             if not data.images:
                 raise GenerationError("첨부된 사진이 없습니다.")
             content = await generator.generate(data)
-            error = None
         except GenerationError as e:
-            content, error = None, str(e)
+            await _mark_failed(report_id, session_factory, str(e))
+            return
         except Exception:
             logger.exception("AI 보고서 생성 중 예상치 못한 오류 (report_id=%s)", report_id)
-            content, error = None, "AI 보고서 생성 중 오류가 발생했습니다."
+            await _mark_failed(report_id, session_factory, "AI 보고서 생성 중 오류가 발생했습니다.")
+            return
 
         # 3. 결과 저장
-        async with session_factory() as db:
-            report = await db.get(Report, report_id)
+        try:
+            await _save_result(report_id, session_factory, content, generator.model_name)
+        except Exception:
+            logger.exception("AI 보고서 저장 실패 (report_id=%s)", report_id)
+            await _mark_failed(report_id, session_factory, "AI 보고서를 저장하지 못했습니다.")
+
+
+async def _read_input(
+    report_id: int, session_factory: async_sessionmaker[AsyncSession]
+) -> tuple[ReportInput | None, list[str]]:
+    """1. 입력 읽기. 세션을 짧게 쓰고 닫는다 (VLM 호출 동안 DB 연결을 붙잡지 않음)."""
+    async with session_factory() as db:
+        report = await db.get(Report, report_id)
+        if report is None or report.ai_status != AiStatus.PENDING:
+            return None, []
+        photos = (
+            await db.scalars(
+                select(File)
+                .where(File.report_id == report_id, File.kind == FileKind.ORIGINAL)
+                .order_by(File.sort_order, File.id)
+            )
+        ).all()
+        data = ReportInput(
+            images=[],
+            location=report.location_text,
+            equipment=report.equipment_text,
+            description=report.description,
+        )
+        return data, [p.path for p in photos]
+
+
+async def _save_result(
+    report_id: int,
+    session_factory: async_sessionmaker[AsyncSession],
+    content: AiReportContent,
+    model_name: str,
+) -> None:
+    """3. 성공 결과 저장: ai_reports 새 버전, 제보 제목 갱신, succeeded, AI_REPORT_GENERATED."""
+    async with session_factory() as db:
+        try:
+            # 제보 행을 잠그고 버전 번호를 정한다. 관리자 수정·다시 생성도 같은 방식으로 잠가야
+            # max(version)+1 이 겹치지 않는다 (겹치면 unique 제약 위반)
+            report = await db.get(Report, report_id, with_for_update=True)
             if report is None:
                 return
-            if content is None:
-                report.ai_status = AiStatus.FAILED
-                report.ai_error = error
-                await add_event(
-                    db, report_id=report_id, type=EventType.AI_REPORT_FAILED, detail=error
-                )
-                logger.warning("AI 보고서 생성 실패 (report_id=%s): %s", report_id, error)
-            else:
-                last = await db.scalar(
-                    select(func.max(AiReport.version)).where(AiReport.report_id == report_id)
-                )
-                version = (last or 0) + 1
-                db.add(
-                    AiReport(
-                        report_id=report_id,
-                        version=version,
-                        source=AiReportSource.AI,
-                        model=generator.model_name,
-                        content=content.model_dump(mode="json"),
-                    )
-                )
-                report.title = content.title
-                report.ai_status = AiStatus.SUCCEEDED
-                report.ai_error = None
-                await add_event(
-                    db,
+            last = await db.scalar(
+                select(func.max(AiReport.version)).where(AiReport.report_id == report_id)
+            )
+            version = (last or 0) + 1
+            db.add(
+                AiReport(
                     report_id=report_id,
-                    type=EventType.AI_REPORT_GENERATED,
-                    ref_kind="ai_report",
-                    ref_id=version,
+                    version=version,
+                    source=AiReportSource.AI,
+                    model=model_name,
+                    content=content.model_dump(mode="json"),
                 )
+            )
+            report.title = content.title
+            report.ai_status = AiStatus.SUCCEEDED
+            report.ai_error = None
+            await add_event(
+                db,
+                report_id=report_id,
+                type=EventType.AI_REPORT_GENERATED,
+                ref_kind="ai_report",
+                ref_id=version,
+            )
             await db.commit()
+        except Exception:
+            await db.rollback()
+            raise
+
+
+async def _mark_failed(
+    report_id: int, session_factory: async_sessionmaker[AsyncSession], error: str
+) -> None:
+    """실패 기록: failed, ai_error, AI_REPORT_FAILED. 기록도 실패하면 로그만 남긴다."""
+    logger.warning("AI 보고서 생성 실패 (report_id=%s): %s", report_id, error)
+    try:
+        async with session_factory() as db:
+            report = await db.get(Report, report_id, with_for_update=True)
+            if report is None or report.ai_status != AiStatus.PENDING:
+                return
+            report.ai_status = AiStatus.FAILED
+            report.ai_error = error
+            await add_event(db, report_id=report_id, type=EventType.AI_REPORT_FAILED, detail=error)
+            await db.commit()
+    except Exception:
+        logger.exception("AI 보고서 실패 기록도 실패 (report_id=%s)", report_id)
 
 
 async def pending_report_ids(db: AsyncSession) -> list[int]:

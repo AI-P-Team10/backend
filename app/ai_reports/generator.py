@@ -10,6 +10,7 @@ import io
 from dataclasses import dataclass
 from typing import Annotated, Protocol, TypeVar
 
+import anyio
 import httpx
 from fastapi import Depends
 from PIL import Image, ImageOps
@@ -68,7 +69,14 @@ class OllamaReportGenerator:
 
     async def generate(self, data: ReportInput) -> AiReportContent:
         """2단계 호출 (prompt.py 참고): ① 사진만 보고 묘사 → ② 묘사 + 제보 정보로 보고서."""
-        images = [base64.b64encode(prepare_image(i, self.max_side)).decode() for i in data.images]
+        # 사진 디코딩·축소는 CPU 작업(장당 최대 수백 ms)이라 스레드에서 돌린다.
+        # 이벤트 루프에서 돌리면 그동안 다른 API 요청이 모두 멈춘다
+        images = [
+            base64.b64encode(
+                await anyio.to_thread.run_sync(prepare_image, i, self.max_side)
+            ).decode()
+            for i in data.images
+        ]
 
         # ① 사진만. 작업자 설명을 보여주지 않는다
         photo = await self._chat(
