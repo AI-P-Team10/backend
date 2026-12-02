@@ -1,0 +1,35 @@
+name: 버그
+description: 잘못 동작하는 것을 고친다
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 현상
+      description: 무엇이 잘못됐는지
+      placeholder: 사진 업로드 시 500 INTERNAL_ERROR
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 방법
+      description: 요청(Method·경로·헤더·본문)과 응답을 그대로 붙인다
+      placeholder: |
+        1. X-User-Id: 1 로 POST /api/v1/files
+        2. 응답 {"error": {"code": "INTERNAL_ERROR", ...}}
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 기대 동작
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 로그
+      description: "`make logs` 의 에러 부분"
+      render: text
