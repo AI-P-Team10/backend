@@ -3,6 +3,7 @@ import logging
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import app.db.models  # noqa: F401  전체 모델 등록 (FK가 다른 도메인 테이블을 찾을 수 있게)
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.files.router import router as files_router
