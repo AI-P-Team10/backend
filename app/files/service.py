@@ -18,6 +18,7 @@ import time
 import uuid
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -106,6 +107,35 @@ async def create_file(db: AsyncSession, storage: Storage, *, uploader: User, dat
         await storage.delete(key)  # DB 저장 실패 시 고아 파일 정리
         raise
     return file
+
+
+# ── 연결 ──────────────────────────────────────────────────
+
+
+async def get_attachable_files(db: AsyncSession, uploader: User, file_ids: list[int]) -> list[File]:
+    """제보·추가 정보·조치에 붙일 사진을 확인한다 (흐름 2단계).
+
+    본인이 올렸고 아직 어디에도 연결되지 않은 사진만 허용한다.
+    요청 순서를 유지하고 중복 id 는 한 번만 센다.
+    연결(report_id 등 채우기)은 호출한 쪽에서 한다.
+    """
+    ids = list(dict.fromkeys(file_ids))
+    rows = await db.scalars(select(File).where(File.id.in_(ids)))
+    found = {f.id: f for f in rows}
+    for file_id in ids:
+        file = found.get(file_id)
+        if (
+            file is None
+            or file.uploader_id != uploader.id
+            or file.report_id is not None
+            or file.info_response_id is not None
+            or file.action_id is not None
+        ):
+            raise AppError(
+                ErrorCode.VALIDATION_ERROR,
+                f"사용할 수 없는 사진입니다 (id={file_id}). 사진을 다시 올려 주세요.",
+            )
+    return [found[i] for i in ids]
 
 
 # ── 조회 ──────────────────────────────────────────────────

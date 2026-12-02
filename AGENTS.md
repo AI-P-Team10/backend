@@ -101,6 +101,7 @@ tests/               # app 구조를 따라 test_<domain>.py
 
 ### 파일(사진)
 - 사진은 먼저 `POST /files`로 올리고, 다른 API는 `file_ids`만 받아 `files.report_id`(또는 `info_response_id`, `action_id`)를 채운다.
+  - `file_ids` 검사는 `app.files.service.get_attachable_files(db, user, file_ids)`를 쓴다. 본인이 올렸고 아직 연결 안 된 사진만 통과한다 (아니면 400).
 - 응답에 사진 주소를 넣을 때는 **반드시 `app.files.service.file_url(file.id)`** 를 쓴다. 만료 시각과 서명이 붙은 주소(`/files/1?exp=&sig=`)가 만들어진다.
   - 프론트는 이 주소를 인증 헤더 없이 `<img src>`에 바로 쓴다. 그래서 **누가 볼 수 있는지는 주소를 내려주는 API에서 검사**해야 한다.
 - 저장은 `app/files/storage.py`의 `Storage`(지금은 로컬 `uploads/`)를 쓴다. 파일 경로를 직접 다루지 않는다.
