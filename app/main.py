@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.health.router import router as health_router
+from app.reports.router import router as reports_router
 
 logging.basicConfig(level=logging.INFO)
 
@@ -24,6 +25,7 @@ app.add_middleware(
 
 api_router = APIRouter(prefix=settings.API_V1_PREFIX)
 api_router.include_router(health_router)
+api_router.include_router(reports_router)
 # 새 도메인 라우터는 여기에 추가: api_router.include_router(users_router)
 
 app.include_router(api_router)
