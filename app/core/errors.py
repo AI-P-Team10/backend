@@ -1,0 +1,97 @@
+"""공통 에러 형식.
+
+모든 에러 응답은 { "error": { "code": "...", "message": "..." } } 형태로 내려간다.
+서비스/라우터에서는 HTTPException 대신 AppError 를 던진다.
+
+    raise AppError(ErrorCode.NOT_FOUND, "제보를 찾을 수 없습니다.")
+"""
+
+import logging
+from enum import StrEnum
+from http import HTTPStatus
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+logger = logging.getLogger(__name__)
+
+
+class ErrorCode(StrEnum):
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    UNAUTHORIZED = "UNAUTHORIZED"
+    FORBIDDEN = "FORBIDDEN"
+    NOT_FOUND = "NOT_FOUND"
+    METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED"
+    INVALID_STATE = "INVALID_STATE"
+    FILE_TOO_LARGE = "FILE_TOO_LARGE"
+    UNSUPPORTED_FILE = "UNSUPPORTED_FILE"
+    AI_UNAVAILABLE = "AI_UNAVAILABLE"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
+
+
+DEFAULT_STATUS: dict[ErrorCode, int] = {
+    ErrorCode.VALIDATION_ERROR: 400,
+    ErrorCode.UNAUTHORIZED: 401,
+    ErrorCode.FORBIDDEN: 403,
+    ErrorCode.NOT_FOUND: 404,
+    ErrorCode.METHOD_NOT_ALLOWED: 405,
+    ErrorCode.INVALID_STATE: 409,
+    ErrorCode.FILE_TOO_LARGE: 413,
+    ErrorCode.UNSUPPORTED_FILE: 415,
+    ErrorCode.AI_UNAVAILABLE: 503,
+    ErrorCode.INTERNAL_ERROR: 500,
+}
+
+_STATUS_TO_CODE: dict[int, ErrorCode] = {v: k for k, v in DEFAULT_STATUS.items()}
+
+
+class AppError(Exception):
+    def __init__(self, code: ErrorCode, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code or DEFAULT_STATUS[code]
+
+
+def error_response(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code, content={"error": {"code": code, "message": message}}
+    )
+
+
+def _validation_message(exc: RequestValidationError) -> str:
+    errors = exc.errors()
+    if not errors:
+        return "요청 값이 올바르지 않습니다."
+    first = errors[0]
+    loc = ".".join(str(p) for p in first.get("loc", ()) if p not in ("body", "query", "path"))
+    msg = first.get("msg", "잘못된 값")
+    return f"{loc}: {msg}" if loc else msg
+
+
+async def _app_error_handler(_: Request, exc: AppError) -> JSONResponse:
+    return error_response(exc.status_code, exc.code, exc.message)
+
+
+async def _validation_error_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    return error_response(400, ErrorCode.VALIDATION_ERROR, _validation_message(exc))
+
+
+async def _http_exception_handler(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+    code = _STATUS_TO_CODE.get(exc.status_code, f"HTTP_{exc.status_code}")
+    detail = exc.detail if isinstance(exc.detail, str) else HTTPStatus(exc.status_code).phrase
+    return error_response(exc.status_code, code, detail)
+
+
+async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled error: %s %s", request.method, request.url.path)
+    return error_response(500, ErrorCode.INTERNAL_ERROR, "서버 오류가 발생했습니다.")
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(AppError, _app_error_handler)
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)
+    app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
+    app.add_exception_handler(Exception, _unhandled_error_handler)
