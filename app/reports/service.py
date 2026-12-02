@@ -1,11 +1,12 @@
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai_reports.models import AiReport, AiReportSource
 from app.core.errors import AppError, ErrorCode
+from app.core.schemas import KST, Page, UserRef
 from app.files.models import File, FileKind
 from app.files.service import file_url, get_attachable_files
 from app.info_requests.models import InfoResponse
@@ -16,6 +17,8 @@ from app.reports.schemas import (
     PhotoRef,
     ReportCreate,
     ReportDetailResponse,
+    ReportListItem,
+    ReportListQuery,
     ReportTimes,
 )
 from app.timeline.models import EventType
@@ -95,6 +98,73 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
         latest_ai_report=LatestAiReport.from_model(latest_ai) if latest_ai else None,
         info_responses=[InfoResponseRef.model_validate(r) for r in info_responses],
     )
+
+
+def _kst_start(day: date) -> datetime:
+    """KST 날짜의 0시. DB 시각(UTC)과 비교할 수 있게 시간대를 붙인다."""
+    return datetime.combine(day, time.min, tzinfo=KST)
+
+
+def _escape_like(text: str) -> str:
+    """검색어의 %, _ 를 글자 그대로 찾도록 이스케이프한다."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def list_reports(
+    db: AsyncSession, user: User, query: ReportListQuery
+) -> Page[ReportListItem]:
+    """제보 목록 (W07, A02, 날짜별 팝업)
+    1. 볼 수 있는 범위: 작업자는 본인 제보, 관리자는 같은 사업장 제보 (ensure_can_view 와 같은 기준)
+    2. 필터: 상태, 검색어(제목·위치·설비, 대소문자 무시), 접수일 기간(KST 날짜, to 포함)
+    3. 정렬: 접수 최신순. 같은 시각이면 나중에 만든 제보 먼저
+    4. 같은 조건으로 전체 개수(total)를 세고, page/size 만큼 잘라 돌려준다
+    """
+    conditions = []
+    if user.role == UserRole.WORKER:
+        conditions.append(Report.reporter_id == user.id)
+    else:
+        conditions += [Report.site_id == user.site_id, Report.is_draft.is_(False)]
+
+    if query.status:
+        conditions.append(Report.status == query.status)
+    if query.q and (keyword := query.q.strip()):
+        pattern = f"%{_escape_like(keyword)}%"
+        conditions.append(
+            or_(
+                Report.title.ilike(pattern, escape="\\"),
+                Report.location_text.ilike(pattern, escape="\\"),
+                Report.equipment_text.ilike(pattern, escape="\\"),
+            )
+        )
+    if query.date_from:
+        conditions.append(Report.created_at >= _kst_start(query.date_from))
+    if query.date_to:  # to 날짜 하루 전체를 포함: 다음 날 0시 미만
+        conditions.append(Report.created_at < _kst_start(query.date_to + timedelta(days=1)))
+
+    total = await db.scalar(select(func.count()).select_from(Report).where(*conditions))
+    rows = await db.execute(
+        select(Report, User)
+        .join(User, User.id == Report.reporter_id)
+        .where(*conditions)
+        .order_by(Report.created_at.desc(), Report.id.desc())
+        .offset((query.page - 1) * query.size)
+        .limit(query.size)
+    )
+    items = [
+        ReportListItem(
+            id=report.code,
+            title=report.title,
+            status=report.status,
+            ai_status=report.ai_status,
+            awaiting_info=report.awaiting_info,
+            location=report.location_text,
+            equipment=report.equipment_text,
+            reporter=UserRef.model_validate(reporter),
+            created_at=report.created_at,
+        )
+        for report, reporter in rows
+    ]
+    return Page(items=items, page=query.page, size=query.size, total=total or 0)
 
 
 def report_code(report_id: int) -> str:

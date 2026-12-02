@@ -1,12 +1,21 @@
-from fastapi import APIRouter, BackgroundTasks, status
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Query, status
 
 from app.ai_reports.generator import ReportGeneratorDep
 from app.ai_reports.service import generate_ai_report
 from app.auth.dependencies import CurrentUser, WorkerUser
+from app.core.schemas import Page
 from app.db.session import DbSession, SessionFactory
 from app.files.storage import StorageDep
 from app.reports import service
-from app.reports.schemas import ReportCreate, ReportCreateResponse, ReportDetailResponse
+from app.reports.schemas import (
+    ReportCreate,
+    ReportCreateResponse,
+    ReportDetailResponse,
+    ReportListItem,
+    ReportListQuery,
+)
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -36,6 +45,15 @@ async def create_report(
         id=report.code, status=report.status, ai_status=report.ai_status,
         created_at=report.created_at,
     )  # fmt: skip
+
+
+@router.get("", summary="제보 목록")
+async def list_reports(
+    query: Annotated[ReportListQuery, Query()], user: CurrentUser, db: DbSession
+) -> Page[ReportListItem]:
+    """작업자는 본인 제보만, 관리자는 같은 사업장 제보를 접수 최신순으로 본다.
+    예) 내 제보 처리 중 탭 `?status=in_progress`, 날짜별 팝업 `?from=2026-11-24&to=2026-11-24`"""
+    return await service.list_reports(db, user, query)
 
 
 @router.get("/{report_id}", summary="제보 상세")
