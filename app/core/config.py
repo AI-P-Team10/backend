@@ -15,6 +15,13 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app"
     TEST_DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app_test"
 
+    # 업로드 파일 저장 위치 (로컬 저장소 기준, 프로젝트 루트 기준 상대 경로 가능)
+    UPLOAD_DIR: str = "uploads"
+    MAX_UPLOAD_SIZE: int = 10 * 1024 * 1024  # 10MB
+    # 사진 서명 URL. 배포 환경에서는 반드시 긴 무작위 값으로 바꾼다.
+    FILE_URL_SECRET: str = "dev-only-file-url-secret"
+    FILE_URL_TTL_SECONDS: int = 3600  # 서명 URL 유효 시간 (실제로는 1~2배 사이)
+
 
 @lru_cache
 def get_settings() -> Settings:

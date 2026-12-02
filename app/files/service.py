@@ -1,0 +1,125 @@
+"""사진 업로드·조회 로직.
+
+전체 흐름
+  1) 업로드   POST /files (로그인 필요)
+       → 형식·크기 검사 → 저장소에 저장 → files 행 생성 (아직 어떤 제보에도 연결 안 됨)
+       → { id, url } 반환
+  2) 연결     POST /reports 등에서 file_ids 를 받아 files.report_id 등을 채운다 (각 API 담당)
+  3) 주소     제보 상세 등 사진을 보여주는 API가 권한 검사를 한 뒤 file_url(id) 로 서명 URL을 만든다
+  4) 조회     GET /files/{id}?exp=&sig= (로그인 불필요)
+       → 서명·만료만 확인하고 사진을 돌려준다. 프론트는 <img src> 에 그대로 넣으면 된다.
+
+즉 "누가 볼 수 있나"는 3)에서 결정되고, 4)는 그 주소를 받은 사람인지만 확인한다.
+"""
+
+import hashlib
+import hmac
+import time
+import uuid
+from datetime import datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.errors import AppError, ErrorCode
+from app.core.schemas import KST
+from app.files.models import File
+from app.files.storage import Storage
+from app.users.models import User
+
+# 허용 형식: MIME → 저장 확장자
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/heic": ".heic",
+}
+_HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
+
+
+# ── 서명 URL ──────────────────────────────────────────────
+# 사진 주소에 만료 시각(exp)과 서명(sig)을 붙여서, <img src> 처럼 인증 헤더 없이도 볼 수 있게 한다.
+# 권한 검사는 주소를 내려주는 API(제보 상세 등)에서 이미 끝났으므로, 사진 요청은 서명만 확인한다.
+
+
+def _sign(file_id: int, exp: int) -> str:
+    """서버 비밀키로 '파일 id + 만료 시각'에 서명한다. 비밀키를 모르면 같은 값을 만들 수 없어서
+    exp 를 늘리거나 id 를 바꾸면 서명이 맞지 않는다."""
+    msg = f"{file_id}:{exp}".encode()
+    return hmac.new(settings.FILE_URL_SECRET.encode(), msg, hashlib.sha256).hexdigest()[:32]
+
+
+def file_url(file_id: int, now: float | None = None) -> str:
+    """응답에 넣는 사진 주소. 클라이언트는 앞에 API base URL(/api/v1)만 붙이면 된다.
+
+    만료 시각을 TTL 단위로 맞춰서, 같은 구간 안에서는 주소가 같다 → 브라우저 캐시가 동작한다.
+    """
+    ttl = settings.FILE_URL_TTL_SECONDS
+    now = time.time() if now is None else now
+    # 예: ttl=1시간, 지금 10:20 → exp=12:00. 10:00~10:59 사이에는 모두 같은 주소 (유효 1~2시간)
+    exp = (int(now) // ttl + 2) * ttl
+    return f"/files/{file_id}?exp={exp}&sig={_sign(file_id, exp)}"
+
+
+def verify_file_signature(file_id: int, exp: int, sig: str) -> None:
+    """만료 시각이 지났거나 서명이 틀리면 403. compare_digest 는 타이밍 공격을 막는 비교."""
+    if exp < time.time() or not hmac.compare_digest(sig, _sign(file_id, exp)):
+        raise AppError(ErrorCode.FORBIDDEN, "사진 링크가 만료되었거나 올바르지 않습니다.")
+
+
+# ── 업로드 ────────────────────────────────────────────────
+
+
+def detect_image_mime(data: bytes) -> str | None:
+    """클라이언트가 보낸 Content-Type 대신 파일 시그니처로 형식을 판별한다."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[4:8] == b"ftyp" and data[8:12] in _HEIC_BRANDS:
+        return "image/heic"
+    return None
+
+
+async def create_file(db: AsyncSession, storage: Storage, *, uploader: User, data: bytes) -> File:
+    """사진을 저장하고 files 행을 만든다. 제보 등에 연결(report_id 등)은 각 API에서 한다."""
+    # 1. 검사: 크기 → 형식 (확장자·Content-Type 은 조작 가능하므로 실제 바이트로 판별)
+    if len(data) > settings.MAX_UPLOAD_SIZE:
+        limit_mb = settings.MAX_UPLOAD_SIZE // (1024 * 1024)
+        raise AppError(ErrorCode.FILE_TOO_LARGE, f"사진은 {limit_mb}MB 이하만 올릴 수 있습니다.")
+    mime = detect_image_mime(data)
+    if mime is None:
+        raise AppError(ErrorCode.UNSUPPORTED_FILE, "JPG, PNG, WEBP, HEIC 사진만 올릴 수 있습니다.")
+
+    # 2. 저장소에 저장. 파일명은 원본 이름 대신 무작위 uuid (충돌·경로 조작 방지), 월별 폴더
+    key = f"{datetime.now(KST):%Y/%m}/{uuid.uuid4().hex}{ALLOWED_IMAGE_TYPES[mime]}"
+    await storage.save(key, data)
+
+    # 3. DB 기록. 저장소와 DB는 한 트랜잭션이 아니므로, DB 가 실패하면 저장한 파일을 지운다
+    file = File(uploader_id=uploader.id, path=key, mime=mime, size=len(data))
+    db.add(file)
+    try:
+        await db.commit()
+    except Exception:
+        await storage.delete(key)  # DB 저장 실패 시 고아 파일 정리
+        raise
+    return file
+
+
+# ── 조회 ──────────────────────────────────────────────────
+
+
+async def get_signed_file(
+    db: AsyncSession, storage: Storage, file_id: int, exp: int, sig: str
+) -> tuple[File, bytes]:
+    """서명 확인 → DB 행 조회 → 저장소에서 읽기. 서명을 먼저 확인해 불필요한 DB 조회를 막는다."""
+    verify_file_signature(file_id, exp, sig)
+    file = await db.get(File, file_id)
+    if file is None:
+        raise AppError(ErrorCode.NOT_FOUND, "파일을 찾을 수 없습니다.")
+    data = await storage.read(file.path)
+    if data is None:
+        raise AppError(ErrorCode.NOT_FOUND, "저장소에서 파일을 찾을 수 없습니다.")
+    return file, data
