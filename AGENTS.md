@@ -8,7 +8,7 @@ AI-P Team10 백엔드 저장소. 이 문서는 팀원과 AI 코딩 에이전트(
 - FastAPI, pydantic-settings
 - PostgreSQL + SQLAlchemy 2.0 **async** (asyncpg) + Alembic
 - pytest(+pytest-asyncio, httpx), ruff
-- VLM: Ollama (`settings.OLLAMA_HOST`, `settings.OLLAMA_MODEL`, 기본 `qwen3-vl:8b`)
+- VLM: Ollama (`settings.OLLAMA_HOST`, `settings.OLLAMA_MODEL`, 기본 `qwen3-vl:8b-instruct`)
   - Mac: Docker 안의 Ollama는 GPU(Metal)를 못 쓴다. Ollama 앱을 호스트에서 직접 실행하고 `make up`을 쓴다 (API 컨테이너가 `host.docker.internal:11434`로 접속).
   - Windows/Linux: `make up-ollama`(CPU) 또는 `make up-gpu`(NVIDIA)로 Ollama 컨테이너까지 띄우고, 처음 한 번 `make pull-model`.
 
@@ -116,6 +116,12 @@ tests/               # app 구조를 따라 test_<domain>.py
 - 위험성 수준(`risk.level`)은 가능성 × 중대성으로 **서버가 계산**한다. VLM이나 클라이언트가 보낸 값을 쓰지 않는다.
 - 보고 개요(위치·설비·일시·제보자)는 보고서 content에 넣지 않고 제보(reports) 값으로 보여준다.
 - 프롬프트는 `app/ai_reports/prompt.py`에 있다. 고치면 `PROMPT_VERSION`을 올린다.
+- 생성은 제보 제출 뒤 백그라운드에서 2단계로 한다 (`app/ai_reports/service.py`, `generator.py`).
+  ① 사진만 보고 묘사(`photo_summary`) → ② 묘사 + 제보 정보로 보고서. 한 번에 보내면 설명 내용을 사진에서 본 것처럼 쓴다.
+  - `photo_matches=false`면 사진과 설명이 다르다는 뜻이다. 화면에서 경고하고 재촬영을 안내한다.
+  - 한 번에 한 건씩 생성하고, 서버가 재시작되면 `ai_status=pending`인 제보를 다시 생성한다.
+- 테스트는 실제 VLM을 부르지 않는다. `tests/conftest.py`의 `FakeGenerator`(`generator` 픽스처)가 대신한다. `generator.error = "..."`로 실패를 흉내낸다.
+- Ollama 상태 확인: `GET /api/v1/health/ai`
 
 ### 시드 데이터
 - `app/db/seed.py`: Figma 예시 기준. 실행하면 전체 데이터를 지우고 다시 넣는다.

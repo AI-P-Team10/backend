@@ -1,7 +1,10 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, BackgroundTasks, status
 
+from app.ai_reports.generator import ReportGeneratorDep
+from app.ai_reports.service import generate_ai_report
 from app.auth.dependencies import CurrentUser, WorkerUser
-from app.db.session import DbSession
+from app.db.session import DbSession, SessionFactory
+from app.files.storage import StorageDep
 from app.reports import service
 from app.reports.schemas import ReportCreate, ReportCreateResponse, ReportDetailResponse
 
@@ -10,11 +13,25 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 
 @router.post("", status_code=status.HTTP_201_CREATED, summary="제보 제출")
 async def create_report(
-    body: ReportCreate, user: WorkerUser, db: DbSession
+    body: ReportCreate,
+    user: WorkerUser,
+    db: DbSession,
+    background: BackgroundTasks,
+    session_factory: SessionFactory,
+    generator: ReportGeneratorDep,
+    storage: StorageDep,
 ) -> ReportCreateResponse:
     """작업자만. 사진은 먼저 `POST /files`로 올리고 받은 id를 `file_ids`에 넣는다.
     AI 보고서 생성 상태는 `ai_status`(pending → succeeded / failed)로 제보 상세에서 확인한다."""
     report = await service.create_report(db, user, body)
+    # 응답을 보낸 뒤 AI 보고서 생성 (약 45초). 결과는 제보 상세의 ai_status 로 확인
+    background.add_task(
+        generate_ai_report,
+        report.id,
+        session_factory=session_factory,
+        generator=generator,
+        storage=storage,
+    )
     return ReportCreateResponse(
         id=report.code, status=report.status, ai_status=report.ai_status,
         created_at=report.created_at,

@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from app.ai_reports.models import AiReport
 from app.ai_reports.prompt import SYSTEM_PROMPT, build_user_prompt
-from app.ai_reports.schemas import AccidentType, AiReportContent, Level, risk_level
+from app.ai_reports.schemas import AccidentType, AiReportContent, AiReportDraft, Level, risk_level
 from app.db.seed import seed
 
 H, M, L = Level.HIGH, Level.MEDIUM, Level.LOW
@@ -23,6 +23,8 @@ def test_risk_level_matrix(likelihood, severity, expected):
 
 
 VALID = {
+    "photo_summary": "배관 아래 바닥에 액체가 고여 있음",
+    "photo_matches": True,
     "title": "배관 연결부 하부 액체 누출 의심",
     "report_summary": "배관 연결부 아래 액체 흔적 · A동 / 펌프 P-02",
     "accident_type": "화학물질 누출·접촉",
@@ -44,11 +46,14 @@ def test_content_computes_risk_level():
 
 def test_vlm_schema_does_not_ask_for_risk_level():
     """위험성 수준은 서버가 계산한다. VLM에 넘기는 입력 스키마에는 level 이 없어야 한다."""
-    schema = AiReportContent.model_json_schema()
+    schema = AiReportDraft.model_json_schema()
     risk = schema["$defs"]["RiskAssessment"]
 
     assert "level" not in risk["properties"]
     assert set(schema["required"]) >= {"title", "observations", "hazards", "risk", "check_items"}
+    # 사진 묘사는 1단계에서 따로 받는다. 2단계는 사진·설명 일치 판단부터 쓴다
+    assert "photo_summary" not in schema["properties"]
+    assert list(schema["properties"])[0] == "photo_matches"
 
 
 @pytest.mark.parametrize(
@@ -68,9 +73,13 @@ def test_invalid_content_rejected(patch):
 
 def test_user_prompt_contains_report_info():
     prompt = build_user_prompt(
-        location="A동 / 생산 1구역", equipment=None, description="액체가 고임"
+        photo_summary="바닥에 액체가 있음",
+        location="A동 / 생산 1구역",
+        equipment=None,
+        description="액체가 고임",
     )
 
+    assert "[사진 묘사]\n바닥에 액체가 있음" in prompt
     assert "A동 / 생산 1구역" in prompt
     assert "미입력" in prompt
     assert "액체가 고임" in prompt

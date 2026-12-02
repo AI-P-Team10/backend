@@ -116,7 +116,7 @@ async def create_report(db: AsyncSession, user: User, data: ReportCreate) -> Rep
     4. 사진 연결: files.report_id, 원본(original), 올린 순서
     5. 타임라인: SUBMITTED
     6. 한 번에 commit
-    AI 보고서 생성은 commit 이후 백그라운드에서 시작한다 (AI 생성 이슈에서 연결).
+    AI 보고서 생성은 commit 이후 백그라운드에서 시작한다 (router → ai_reports.service).
     """
     files = await get_attachable_files(db, user, data.file_ids)
 

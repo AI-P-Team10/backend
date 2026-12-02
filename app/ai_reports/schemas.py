@@ -8,7 +8,8 @@
 
 보고서 구성 (화면 표시 순서)
   1. 보고 개요      위치·설비·제보 일시·제보자 — DB 값으로 채운다 (이 스키마에 없음, AI가 쓰지 않음)
-  2. 제보 요약      title, report_summary, accident_type          ← Figma "보고서 제목", "제보 내용"
+  2. 사진 확인      photo_summary, photo_matches (false 면 "사진과 설명이 다를 수 있음" 경고)
+     제보 요약      title, report_summary, accident_type          ← Figma "보고서 제목", "제보 내용"
   3. 관찰 내용      observations (근거·확실성 표시)                ← Figma "관찰 내용"
   4. 유해·위험요인  hazards (4M)
   5. 위험성 판단    risk (가능성·중대성은 AI 제안, 수준은 서버 계산, 관리자가 수정해 확정)
@@ -18,9 +19,9 @@
   (완료 보고서는 여기에 조치 기록(actions)을 더해 보여준다)
 
 같은 스키마를 세 곳에서 쓴다
-- VLM 호출 시 `format`으로 넘기는 JSON 스키마: `AiReportContent.model_json_schema()`
+- VLM 2단계 호출 시 `format`으로 넘기는 JSON 스키마: `AiReportDraft.model_json_schema()`
   (risk.level 은 computed_field 라 입력 스키마에 없다 → AI가 정하지 않음)
-- VLM 응답 검증: `AiReportContent.model_validate_json(...)`
+- 저장 전 검증: `AiReportContent` (= 1단계 photo_summary + 2단계 초안)
 - 관리자 수정(새 버전) 요청 본문 검증
 """
 
@@ -113,7 +114,18 @@ class RiskAssessment(BaseModel):
         return risk_level(self.likelihood, self.severity)
 
 
-class AiReportContent(BaseModel):
+class PhotoDescription(BaseModel):
+    """1단계(사진만) 응답."""
+
+    photo_summary: str = Field(description="사진에 실제로 보이는 것만 2~3문장으로 묘사")
+
+
+class AiReportDraft(BaseModel):
+    """2단계(사진 묘사 + 제보 정보) 응답. 필드 순서 = VLM 이 작성하는 순서."""
+
+    photo_matches: bool = Field(
+        description="작업자가 설명한 상황이 사진 묘사에 나타나면 true, 아니면 false"
+    )
     title: str = Field(max_length=40, description="보고서 제목. '~ 제보' 또는 '~ 의심' 형태")
     report_summary: str = Field(description="제보 내용 한 줄 요약. '현상 · 위치 / 설비' 형식")
     accident_type: AccidentType = Field(description="방치 시 가장 일어나기 쉬운 사고")
@@ -129,3 +141,9 @@ class AiReportContent(BaseModel):
     limitations: str | None = Field(
         default=None, description="사진·설명만으로 판단할 수 없는 것. 없으면 null"
     )
+
+
+class AiReportContent(AiReportDraft):
+    """저장되는 보고서 본문 = 1단계 사진 묘사 + 2단계 초안. 관리자 수정본도 이 형태로 검증한다."""
+
+    photo_summary: str = Field(description="사진에 실제로 보이는 것 (1단계, 설명을 보기 전 작성)")

@@ -1,20 +1,55 @@
+import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.db.models  # noqa: F401  전체 모델 등록 (FK가 다른 도메인 테이블을 찾을 수 있게)
+from app.ai_reports.generator import get_report_generator
+from app.ai_reports.service import generate_ai_report, pending_report_ids
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
+from app.db.session import SessionLocal
 from app.files.router import router as files_router
+from app.files.storage import get_storage
 from app.health.router import router as health_router
 from app.reports.router import router as reports_router
 
 logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+
+async def _resume_pending_ai_reports() -> None:
+    """재시작 전에 못 만든 AI 보고서를 이어서 생성한다 (재시작하면 BackgroundTasks 가 사라짐)."""
+    try:
+        async with SessionLocal() as db:
+            report_ids = await pending_report_ids(db)
+    except Exception:
+        logger.exception("대기 중인 AI 보고서 조회 실패")
+        return
+    if report_ids:
+        logger.info("대기 중인 AI 보고서 %d건 생성 재개", len(report_ids))
+    for report_id in report_ids:
+        await generate_ai_report(
+            report_id,
+            session_factory=SessionLocal,
+            generator=get_report_generator(),
+            storage=get_storage(),
+        )
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    task = asyncio.create_task(_resume_pending_ai_reports())
+    yield
+    task.cancel()
+
 
 # debug=True 면 Starlette 가 500 에러를 HTML 트레이스백으로 내려 공통 에러 형식이 깨진다.
 # 트레이스백은 로그로 확인한다.
-app = FastAPI(title=settings.APP_NAME)
+app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
 register_exception_handlers(app)
 
 app.add_middleware(
