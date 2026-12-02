@@ -42,6 +42,7 @@ app/
   main.py            # FastAPI 앱 생성, 미들웨어, 라우터 등록 (/api/v1)
   core/config.py     # Settings (.env에서 읽음) — 설정값은 반드시 여기서 가져온다
   core/errors.py     # 공통 에러 형식 (AppError, ErrorCode)
+  core/schemas.py    # 스키마 베이스(Schema), KSTDatetime, UserRef
   auth/dependencies.py  # get_current_user, CurrentUser, ManagerUser, WorkerUser
   db/
     base.py          # ORM Base, naming convention, str_enum 헬퍼
@@ -56,6 +57,14 @@ app/
 alembic/             # 마이그레이션 (versions/에 리비전 파일)
 tests/               # app 구조를 따라 test_<domain>.py
 ```
+
+### 예시 API (새 API를 만들 때 이 구조를 따른다)
+`GET /api/v1/reports/{id}` (제보 상세)
+- `app/reports/router.py`: 경로, 인증(`CurrentUser`), 반환 타입만 둔다. 로직은 `service` 호출 한 줄.
+- `app/reports/service.py`: 조회, 권한 검사(`ensure_can_view`), 응답 조립. 없으면 404, 권한이 없으면 403을 `AppError`로 던진다.
+- `app/reports/schemas.py`: 명세서 응답 형식 그대로 정의한 스키마
+- `tests/test_reports.py`: 시드 데이터로 정상, 404, 403, 401을 테스트한다.
+- 제보를 다루는 다른 API는 `service.get_viewable_report(db, code, user)`로 조회와 권한 검사를 재사용한다.
 
 ### 새 도메인 추가 절차
 1. `app/<domain>/`에 `__init__.py`, `router.py`, `schemas.py`, `service.py`, `models.py`를 만든다.
@@ -105,7 +114,10 @@ tests/               # app 구조를 따라 test_<domain>.py
 
 ### 스키마 (Pydantic v2)
 - 이름은 `<Model>Create`, `<Model>Update`, `<Model>Response` 형식으로 짓는다.
-- ORM에서 변환하는 응답 스키마에는 `model_config = ConfigDict(from_attributes=True)`를 넣는다.
+- 스키마는 `app.core.schemas.Schema`를 상속한다. `from_attributes=True`가 켜져 있어서 ORM 객체에서 바로 변환된다.
+- 응답의 시간 필드는 `KSTDatetime`을 쓴다. `2026-11-30T10:20:00+09:00` 형식으로 나간다.
+- 사용자 요약 `{ id, name }`은 `UserRef`를 쓴다.
+- 응답 필드 이름과 형태는 노션 API 명세서를 따른다. 제보 `id`는 DB id가 아니라 코드(`R-001`)다.
 
 ### DB / SQLAlchemy 2.0
 - 전부 async로 작성한다: `AsyncSession`, `await db.execute(select(...))`
