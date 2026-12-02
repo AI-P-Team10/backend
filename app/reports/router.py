@@ -16,6 +16,7 @@ from app.reports.schemas import (
     ReportListItem,
     ReportListQuery,
 )
+from app.timeline.schemas import TimelineResponse
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -60,3 +61,10 @@ async def list_reports(
 async def get_report(report_id: str, user: CurrentUser, db: DbSession) -> ReportDetailResponse:
     """작업자는 본인 제보만, 관리자는 같은 사업장 제보를 조회한다. report_id 는 제보 코드(R-001)."""
     return await service.get_report_detail(db, report_id, user)
+
+
+@router.get("/{report_id}/timeline", summary="진행 타임라인")
+async def get_report_timeline(report_id: str, user: CurrentUser, db: DbSession) -> TimelineResponse:
+    """오래된 순. 각 이벤트의 `ref`(kind + id 또는 version)로 해당 모달을 연다.
+    권한은 제보 상세와 같다: 작업자는 본인 제보, 관리자는 같은 사업장 제보."""
+    return await service.get_report_timeline(db, report_id, user)

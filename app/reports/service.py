@@ -22,7 +22,8 @@ from app.reports.schemas import (
     ReportTimes,
 )
 from app.timeline.models import EventType
-from app.timeline.service import add_event
+from app.timeline.schemas import TimelineResponse
+from app.timeline.service import add_event, list_events
 from app.users.models import User, UserRole
 
 
@@ -165,6 +166,12 @@ async def list_reports(
         for report, reporter in rows
     ]
     return Page(items=items, page=query.page, size=query.size, total=total or 0)
+
+
+async def get_report_timeline(db: AsyncSession, code: str, user: User) -> TimelineResponse:
+    """진행 타임라인. 볼 수 있는 사람은 제보 상세와 같다 (없으면 404, 권한 없으면 403)."""
+    report = await get_viewable_report(db, code, user)
+    return await list_events(db, report.id)
 
 
 def report_code(report_id: int) -> str:

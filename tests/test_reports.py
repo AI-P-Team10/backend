@@ -154,3 +154,57 @@ async def test_list_invalid_range_message(client, seeded):
 async def test_list_requires_login(client, seeded):
     res = await client.get("/api/v1/reports")
     assert res.status_code == 401
+
+
+# ── GET /reports/{id}/timeline ─────────────────────────────
+
+
+async def test_timeline_oldest_first_with_refs(client, seeded):
+    res = await client.get("/api/v1/reports/R-001/timeline", headers=WORKER)
+
+    assert res.status_code == 200
+    items = res.json()["items"]
+    assert [i["type"] for i in items] == [
+        "SUBMITTED",
+        "AI_REPORT_GENERATED",
+        "ACKNOWLEDGED",
+        "INFO_REQUESTED",
+        "REPORT_REVISED",
+        "INFO_SUBMITTED",
+    ]
+    submitted, generated, acknowledged, requested, revised, _ = items
+    assert submitted == {
+        "type": "SUBMITTED",
+        "at": "2026-11-30T10:20:00+09:00",
+        "title": "작업자 제보 보고서 제출",
+        "detail": submitted["detail"],
+        "actor": {"id": 1, "name": "김현장"},
+        "ref": {"kind": "submission", "id": None, "version": None},
+    }
+    assert "A동 / 펌프 P-02" in submitted["detail"]
+    # AI 보고서는 version 으로, 나머지는 id 로 모달을 연다
+    assert generated["actor"] is None
+    assert generated["ref"] == {"kind": "ai_report", "id": None, "version": 1}
+    assert revised["ref"] == {"kind": "ai_report", "id": None, "version": 2}
+    assert requested["title"] == "추가 사진 요청"
+    assert requested["ref"]["kind"] == "info_request" and requested["ref"]["id"]
+    assert acknowledged["ref"] is None
+    assert acknowledged["actor"] == {"id": 2, "name": "김관리"}
+
+
+async def test_timeline_completed_report(client, seeded):
+    res = await client.get("/api/v1/reports/R-004/timeline", headers=MANAGER)
+
+    items = res.json()["items"]
+    assert items[-1]["type"] == "COMPLETED"
+    assert items[-2]["ref"]["kind"] == "action"
+
+
+async def test_timeline_permissions(client, seeded):
+    other = await client.get("/api/v1/reports/R-001/timeline", headers=OTHER_WORKER)
+    missing = await client.get("/api/v1/reports/R-999/timeline", headers=MANAGER)
+    anonymous = await client.get("/api/v1/reports/R-001/timeline")
+
+    assert other.status_code == 403
+    assert missing.status_code == 404
+    assert anonymous.status_code == 401
