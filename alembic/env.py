@@ -7,10 +7,9 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
 from app.core.config import settings
-from app.db.base import Base
 
-# 새 도메인 모델은 여기서 import 해야 autogenerate 가 인식한다
-# from app.users import models  # noqa: F401
+# 전체 모델 등록 (새 모델은 app/db/models.py 에 추가)
+from app.db.models import Base
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

@@ -38,7 +38,8 @@ app/
   main.py            # FastAPI 앱 생성, 미들웨어, 라우터 등록 (/api/v1)
   core/config.py     # Settings (.env에서 읽음) — 설정값은 반드시 여기서 가져온다
   db/
-    base.py          # ORM Base (DeclarativeBase)
+    base.py          # ORM Base, naming convention, str_enum 헬퍼
+    models.py        # 전체 모델 등록 (Alembic autogenerate용)
     session.py       # async 엔진/세션, DbSession 의존성
   health/router.py   # 헬스체크
   <domain>/          # 기능 단위 폴더 (예: users/, posts/)
@@ -53,7 +54,7 @@ tests/               # app 구조를 따라 test_<domain>.py
 ### 새 도메인 추가 절차
 1. `app/<domain>/`에 `__init__.py`, `router.py`, `schemas.py`, `service.py`, `models.py`를 만든다.
 2. `app/main.py`에서 `api_router.include_router(<domain>_router)`로 등록한다.
-3. 모델이 있다면 `alembic/env.py`에 `from app.<domain> import models  # noqa: F401`를 추가한다.
+3. 모델이 있다면 `app/db/models.py`(모델 등록 모듈)에 import와 `__all__`을 추가한다.
 4. `uv run alembic revision --autogenerate -m "<변경 내용>"`으로 리비전을 만든다. 생성된 파일을 **직접 검토**한 뒤 `uv run alembic upgrade head`로 적용한다.
 5. `tests/test_<domain>.py`를 추가한다.
 
@@ -76,6 +77,8 @@ tests/               # app 구조를 따라 test_<domain>.py
 ### DB / SQLAlchemy 2.0
 - 전부 async로 작성한다: `AsyncSession`, `await db.execute(select(...))`
 - 모델은 `Mapped[...]`와 `mapped_column(...)` 타입 선언 방식을 쓴다. 테이블명은 복수형 snake_case로 짓는다.
+- Enum은 `StrEnum` + `str_enum(...)` 헬퍼를 쓴다 (DB에는 VARCHAR + CHECK로 저장).
+- 시간 컬럼은 `DateTime(timezone=True)`를 쓴다.
 - 스키마 변경은 반드시 Alembic 마이그레이션으로 한다. 이미 머지된 마이그레이션 파일은 수정하지 않고 새 리비전을 추가한다.
 
 ### 일반
