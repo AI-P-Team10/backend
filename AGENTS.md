@@ -1,7 +1,7 @@
 # AGENTS.md
 
 AI-P Team10 백엔드 저장소. 이 문서는 팀원과 AI 코딩 에이전트(Codex, Claude Code 등)가 함께 따르는 규칙이다.
-규칙을 바꿀 때는 이 파일만 수정한다. `CLAUDE.md`는 이 파일을 불러오기만 한다.
+규칙을 바꿀 때는 이 파일만 수정한다. `CLAUDE.md`에는 머리말과 `@AGENTS.md`(이 파일 불러오기)만 두고 규칙을 쓰지 않는다.
 
 ## 기술 스택
 - Python 3.11, 패키지 관리는 **uv** (`pip install` 사용 금지 → `uv add <pkg>`, dev 의존성은 `uv add --dev <pkg>`)
@@ -84,7 +84,7 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
        ① 짧은 세션으로 입력 읽기 → ② 세션 없이 VLM 2단계 호출 → ③ 새 세션으로 결과 저장
        성공: ai_reports 새 버전 + 제목 갱신 + AI_REPORT_GENERATED / 실패: ai_error + AI_REPORT_FAILED
 ```
-- 요청 세션은 응답 후 닫히므로 백그라운드 작업은 `SessionFactory`로 세션을 새로 연다.
+- 요청 세션은 응답 후 닫히므로 백그라운드 작업은 세션을 새로 연다. 요청 안에서는 `SessionFactory` 의존성으로 받은 `session_factory`를 넘기고 (테스트에서 바꿔 끼울 수 있음), 요청 밖(lifespan 등)에서는 `app.db.session.SessionLocal`을 쓴다.
 - VLM 메모리 때문에 한 번에 한 건씩만 생성한다 (`asyncio.Lock`). 서버가 재시작되면 `main.py` lifespan 이 `ai_status=pending`인 제보를 다시 생성한다.
 
 ### 예시 API (새 API를 만들 때 이 구조를 따른다)
@@ -213,8 +213,11 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
 - `app/main.py`의 `import app.db.models`를 지우지 않는다. 모델이 다 등록되지 않으면 FK 대상 테이블을 못 찾아 요청이 500이 된다 (`tests/test_app_import.py`가 확인).
 - Python 3.11이라 PEP 695 제네릭 문법(`def f[T]()`, `class Page[T]`)을 쓸 수 없다. `TypeVar`, `Generic[T]`를 쓴다.
 - ruff는 한글을 두 칸으로 세서 줄 길이(E501)에 자주 걸린다. 줄을 나누고, 줄바꿈하면 안 되는 프롬프트·시드 파일만 파일 맨 위에 `# ruff: noqa: E501`을 둔다.
-- `FastAPI(debug=True)`를 켜지 않는다. 500 에러가 HTML 트레이스백으로 나가서 공통 에러 형식이 깨진다. 트레이스백은 로그로 본다.
-- API 컨테이너 안에서 `localhost`는 컨테이너 자신이다. 다른 서비스 주소는 환경변수로 바꾼다 (DB는 `db:5432`, Ollama는 `host.docker.internal:11434` 또는 `ollama:11434`).
+- `FastAPI(debug=True)`를 켜지 않는다 (`settings.DEBUG`도 넘기지 않는다). 500 에러가 HTML 트레이스백으로 나가서 공통 에러 형식이 깨진다. 트레이스백은 로그로 본다.
+- API 컨테이너 안에서 `localhost`는 컨테이너 자신이다. 그래서 `docker-compose.yml`의 `environment:`가 컨테이너용 주소를 정하고, `.env`의 같은 값을 덮어쓴다.
+  - DB: `DATABASE_URL`은 compose에 `db:5432`로 고정돼 있다. `.env`를 고쳐도 컨테이너에는 반영되지 않는다.
+  - Ollama: `.env`의 `OLLAMA_HOST`가 아니라 `DOCKER_OLLAMA_HOST`로 바꾼다. 기본은 호스트의 Ollama(`host.docker.internal:11434`)이고, `make up-ollama`/`make up-gpu`가 `ollama:11434`로 바꾼다.
+  - `.env`의 `localhost` 주소는 `uv run`으로 로컬에서 서버를 띄울 때만 쓰인다.
 
 ## 커밋/PR 전 체크리스트
 - [ ] `uv run ruff check . && uv run ruff format --check .` 통과

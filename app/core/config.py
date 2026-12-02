@@ -8,7 +8,8 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "AI-P Team10 Backend"
     ENV: str = "local"
-    DEBUG: bool = True
+    # FastAPI(debug=...)에 넘기지 않는다 (500 에러가 HTML 로 나감). 지금은 쓰는 곳 없음
+    DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
     CORS_ORIGINS: list[str] = ["http://localhost:3000"]
 
