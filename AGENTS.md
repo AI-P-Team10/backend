@@ -22,6 +22,8 @@ make db                                   # DB만 실행 (로컬 uv 개발 시)
 uv sync                                   # 로컬 의존성 설치
 uv run fastapi dev app/main.py            # 로컬 개발 서버 (http://localhost:8000/docs)
 make test                                 # 테스트 (DB 컨테이너 필요) = uv run pytest
+uv run pytest tests/test_reports.py::test_list_paging -q   # 테스트 하나만
+uv run pytest -k timeline -q              # 이름에 timeline 이 들어간 테스트만
 make test-docker                          # 컨테이너 안에서 테스트
 uv run alembic revision --autogenerate -m "..."   # 마이그레이션 생성
 make lint                                 # ruff 린트/포맷
@@ -63,6 +65,27 @@ app/
 alembic/             # 마이그레이션 (versions/에 리비전 파일)
 tests/               # app 구조를 따라 test_<domain>.py
 ```
+
+### 요청 처리 흐름
+```
+요청 → app/main.py (/api/v1 라우터 등록, CORS, 공통 에러 핸들러)
+     → router: 인증 의존성(CurrentUser 등, 지금은 X-User-Id 헤더) + 요청 검증(pydantic)
+     → service: 권한 검사(get_viewable_report) + 쿼리 + change_status/add_event → commit
+     → 응답 스키마(KSTDatetime, UserRef, Page[T])
+에러: service 에서 AppError 를 던지면 core/errors.py 가 { "error": { code, message } } 로 바꾼다.
+      요청 검증 실패도 400 VALIDATION_ERROR 로 같은 형식이 된다.
+```
+
+제보 제출부터 AI 보고서까지
+```
+POST /files (사진마다)  → files 행 생성, 아직 제보에 연결 안 됨
+POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED 이벤트 → commit → 201 응답
+  └ BackgroundTasks    → ai_reports.service.generate_ai_report (응답 후 실행, 약 30~45초)
+       ① 짧은 세션으로 입력 읽기 → ② 세션 없이 VLM 2단계 호출 → ③ 새 세션으로 결과 저장
+       성공: ai_reports 새 버전 + 제목 갱신 + AI_REPORT_GENERATED / 실패: ai_error + AI_REPORT_FAILED
+```
+- 요청 세션은 응답 후 닫히므로 백그라운드 작업은 `SessionFactory`로 세션을 새로 연다.
+- VLM 메모리 때문에 한 번에 한 건씩만 생성한다 (`asyncio.Lock`). 서버가 재시작되면 `main.py` lifespan 이 `ai_status=pending`인 제보를 다시 생성한다.
 
 ### 예시 API (새 API를 만들 때 이 구조를 따른다)
 `GET /api/v1/reports/{id}` (제보 상세)
@@ -185,6 +208,13 @@ tests/               # app 구조를 따라 test_<domain>.py
 - 네이밍: 함수와 변수는 snake_case, 클래스는 PascalCase, 상수는 UPPER_SNAKE_CASE
 - 설정값과 비밀값은 코드에 하드코딩하지 않는다. `app/core/config.py`의 `settings`를 쓰고, 새 환경변수를 추가하면 `.env.example`에도 추가한다.
 - `.env`는 커밋하지 않는다.
+
+### 주의사항 (실제로 겪은 문제)
+- `app/main.py`의 `import app.db.models`를 지우지 않는다. 모델이 다 등록되지 않으면 FK 대상 테이블을 못 찾아 요청이 500이 된다 (`tests/test_app_import.py`가 확인).
+- Python 3.11이라 PEP 695 제네릭 문법(`def f[T]()`, `class Page[T]`)을 쓸 수 없다. `TypeVar`, `Generic[T]`를 쓴다.
+- ruff는 한글을 두 칸으로 세서 줄 길이(E501)에 자주 걸린다. 줄을 나누고, 줄바꿈하면 안 되는 프롬프트·시드 파일만 파일 맨 위에 `# ruff: noqa: E501`을 둔다.
+- `FastAPI(debug=True)`를 켜지 않는다. 500 에러가 HTML 트레이스백으로 나가서 공통 에러 형식이 깨진다. 트레이스백은 로그로 본다.
+- API 컨테이너 안에서 `localhost`는 컨테이너 자신이다. 다른 서비스 주소는 환경변수로 바꾼다 (DB는 `db:5432`, Ollama는 `host.docker.internal:11434` 또는 `ollama:11434`).
 
 ## 커밋/PR 전 체크리스트
 - [ ] `uv run ruff check . && uv run ruff format --check .` 통과
