@@ -31,13 +31,19 @@ async def _resume_pending_ai_reports() -> None:
         return
     if report_ids:
         logger.info("대기 중인 AI 보고서 %d건 생성 재개", len(report_ids))
+    # 한 건이 실패해도 나머지는 계속 생성한다.
+    # 주의: 생성 잠금은 프로세스 안에서만 동작한다. uvicorn 워커를 여러 개 띄우면 워커마다
+    # 같은 제보를 다시 생성하므로, 지금처럼 워커 1개로 실행한다.
     for report_id in report_ids:
-        await generate_ai_report(
-            report_id,
-            session_factory=SessionLocal,
-            generator=get_report_generator(),
-            storage=get_storage(),
-        )
+        try:
+            await generate_ai_report(
+                report_id,
+                session_factory=SessionLocal,
+                generator=get_report_generator(),
+                storage=get_storage(),
+            )
+        except Exception:
+            logger.exception("AI 보고서 생성 재개 실패 (report_id=%s)", report_id)
 
 
 @asynccontextmanager

@@ -7,6 +7,8 @@ import pytest
 from PIL import Image
 from sqlalchemy import select
 
+import app.main as main
+from app.ai_reports import service as ai_service
 from app.ai_reports.generator import GenerationError, prepare_image
 from app.ai_reports.models import AiReport, AiReportSource
 from app.ai_reports.service import generate_ai_report
@@ -143,3 +145,91 @@ def test_prepare_image_resizes_and_applies_exif_rotation():
 def test_prepare_image_rejects_broken_file():
     with pytest.raises(GenerationError):
         prepare_image(b"not an image", max_side=1024)
+
+
+# ── 실패해도 pending 에 멈추지 않는다 ──────────────────────
+
+
+async def reset_to_pending(db, code: str) -> Report:
+    """이미 생성된 제보를 다시 생성 대기 상태로 되돌린다 (commit 해서 롤백 기준점을 만든다)."""
+    report = await db.scalar(select(Report).where(Report.code == code))
+    report.ai_status = AiStatus.PENDING
+    await db.commit()
+    return report
+
+
+def session_of(db):
+    @asynccontextmanager
+    async def session():
+        yield db
+
+    return session
+
+
+async def test_save_failure_marks_failed(client, db, generator, storage, seeded, monkeypatch):
+    code = await submit(client)
+    report = await reset_to_pending(db, code)
+
+    real_add_event = ai_service.add_event
+
+    async def broken_add_event(db, **kwargs):
+        if kwargs["type"] == EventType.AI_REPORT_GENERATED:
+            raise RuntimeError("DB 저장 실패 흉내")
+        return await real_add_event(db, **kwargs)
+
+    monkeypatch.setattr(ai_service, "add_event", broken_add_event)
+
+    await generate_ai_report(
+        report.id, session_factory=session_of(db), generator=generator, storage=storage
+    )
+
+    await db.refresh(report)
+    assert report.ai_status == AiStatus.FAILED
+    assert report.ai_error == "AI 보고서를 저장하지 못했습니다."
+    versions = await db.scalars(select(AiReport.version).where(AiReport.report_id == report.id))
+    assert list(versions) == [1]  # 저장하다 만 v2 는 롤백됨
+    assert (await events(db, report))[-1] == EventType.AI_REPORT_FAILED
+
+
+async def test_read_failure_marks_failed(client, db, generator, storage, seeded):
+    code = await submit(client)
+    report = await reset_to_pending(db, code)
+    opened = 0
+
+    @asynccontextmanager
+    async def flaky_session():
+        nonlocal opened
+        opened += 1
+        if opened == 1:  # 1단계(입력 읽기)에서 DB 연결 실패
+            raise ConnectionError("DB 연결 실패 흉내")
+        yield db
+
+    await generate_ai_report(
+        report.id, session_factory=flaky_session, generator=generator, storage=storage
+    )
+
+    await db.refresh(report)
+    assert report.ai_status == AiStatus.FAILED
+    assert report.ai_error == "AI 보고서 입력을 읽지 못했습니다."
+    assert len(generator.calls) == 1  # 제출 때 한 번뿐, 이번에는 VLM 을 부르지 않음
+
+
+async def test_resume_continues_after_one_failure(db, monkeypatch):
+    """재시작 복구: 한 건이 실패해도 나머지 제보는 계속 생성한다."""
+    done = []
+
+    async def fake_pending(_db):
+        return [1, 2, 3]
+
+    async def fake_generate(report_id, **_kwargs):
+        if report_id == 1:
+            raise RuntimeError("생성 실패 흉내")
+        done.append(report_id)
+
+    monkeypatch.setattr(main, "SessionLocal", session_of(db))
+    monkeypatch.setattr(main, "pending_report_ids", fake_pending)
+    monkeypatch.setattr(main, "generate_ai_report", fake_generate)
+
+    await main._resume_pending_ai_reports()
+
+    assert done == [2, 3]
