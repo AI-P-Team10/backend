@@ -42,7 +42,28 @@ make psql                                 # 개발 DB 접속 (EXPLAIN ANALYZE �
    - 하나의 커밋에는 하나의 논리적 변경만 담는다.
 4. **PR**: `main` 대상으로 연다. 제목은 커밋 규칙과 같은 형식이고, 본문은 PR 템플릿(`.github/pull_request_template.md`)을 채운다. `Closes #<이슈번호>` 필수.
    - 머지는 리뷰를 거친 뒤 사람이 한다. **`main`에 직접 push하지 않는다.**
+   - **실행 결과 첨부**: 리뷰어가 코드를 실행하지 않고도 결과를 볼 수 있게, 본문 「실행 결과」에 아래 캡처를 붙인다. 아래 「PR 실행 결과 캡처」 참고.
 5. AI 도구의 Co-Authored-By나 "Generated with ..." 문구는 커밋과 PR에 넣지 않는다.
+
+### PR 실행 결과 캡처
+| PR 종류 | 붙일 것 |
+|---|---|
+| API 추가·변경 | Swagger 실행 화면. 정상 응답 1장 + 중요한 에러(403, 404, 409 등) 응답 |
+| AI 보고서 생성·프롬프트 변경 | 위 Swagger 화면 + 실제 같은 제보(예: 고장 난 설비 사진)로 만든 **보고서 예시 화면**과 **프롬프트 전문** (`<details>`로 접기) |
+| 버그 수정, 문서, 설정 | 필요 없음. 바뀐 동작을 보여줄 수 있으면 붙인다 |
+
+캡처 방법
+1. `make up` → `make seed`로 시드 데이터를 넣고 `http://localhost:8000/docs`를 연다.
+2. API를 펼치고 **Try it out** → 헤더 `x-user-id`(1 작업자, 2 관리자, 3 작업자)와 값 입력 → **Execute**.
+3. API 제목부터 **Server response**(상태 코드와 응답 본문)까지 한 장에 보이게 캡처한다.
+   - 화면 그대로 넣는다. 화살표·박스·글씨를 덧그리거나 응답을 고치지 않는다.
+4. PR 본문 편집 화면에 이미지를 끌어다 놓으면 `https://github.com/user-attachments/assets/...` 주소가 들어간다. 각 이미지 위에 무엇을 요청했는지 한 줄 적는다.
+   ```markdown
+   ## 실행 결과
+   **관리자(x-user-id: 2)가 R-001 조회 → 200**
+   <img width="900" alt="R-001 조회" src="https://github.com/user-attachments/assets/..." />
+   ```
+- AI 에이전트는 `gh` CLI로 이미지를 올릴 수 없다. 브라우저 자동화로 GitHub 첨부 주소를 받은 뒤 `gh pr edit --body-file`로 본문을 고친다. Playwright가 만든 `.playwright-mcp/` 폴더는 커밋하지 않고 지운다.
 
 ## 프로젝트 구조 (도메인별)
 ```
@@ -223,6 +244,7 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
 - [ ] `uv run ruff check . && uv run ruff format --check .` 통과
 - [ ] `uv run pytest` 통과
 - [ ] 쿼리를 추가·변경했으면 `EXPLAIN ANALYZE` 결과를 PR 본문에 첨부
+- [ ] API·AI 결과물이 있으면 Swagger 실행 화면(편집 없이)과 산출물을 PR 본문 「실행 결과」에 첨부
 - [ ] 의존성을 바꿨으면 `pyproject.toml`과 `uv.lock`을 함께 커밋
 - [ ] 모델을 바꿨으면 마이그레이션 파일 포함
 - [ ] 새 환경변수가 있으면 `.env.example` 반영
