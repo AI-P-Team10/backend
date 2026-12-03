@@ -72,6 +72,12 @@ class ReportCreateResponse(Schema):
     created_at: KSTDatetime
 
 
+class ReportAcknowledgeResponse(Schema):
+    id: str  # 제보 코드 (R-003)
+    status: ReportStatus
+    acknowledged_at: KSTDatetime | None
+
+
 class ReportListQuery(Schema):
     """GET /reports 쿼리. 모두 선택이고, 생략하면 전체."""
 
