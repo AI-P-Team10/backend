@@ -98,3 +98,90 @@ async def test_list_versions_permissions(client, db, seeded):
     assert other.json()["error"]["message"] == "다른 사업장의 제보입니다."
     assert missing.status_code == 404
     assert anonymous.status_code == 401
+
+
+# ── GET /reports/{id}/ai-reports/{version} ─────────────────
+
+
+async def test_get_ai_generated_version(client, seeded):
+    res = await client.get("/api/v1/reports/R-001/ai-reports/1", headers=MANAGER)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["report_id"] == "R-001"
+    assert body["version"] == 1
+    assert body["source"] == "ai"
+    assert body["model"] == "qwen3-vl:8b-instruct"
+    assert body["created_by"] is None
+    assert body["created_at"] == "2026-11-30T10:21:00+09:00"
+    assert body["photo"]["url"].startswith(f"/files/{body['photo']['id']}?exp=")
+    content = body["content"]
+    assert content["title"] == "배관 연결부 하부 액체 누출 의심"
+    assert content["accident_type"] == "화학물질 누출·접촉"
+    assert content["observations"][0] == {
+        "text": "배관 연결부 아래 바닥에 액체로 보이는 흔적이 있음",
+        "source": "photo",
+        "certainty": "confirmed",
+    }
+    assert content["hazards"][0]["category"] == "machine"
+    # 위험성 수준은 저장값이 아니라 가능성 × 중대성으로 서버가 계산한다 (중 × 중 = 중)
+    assert content["risk"]["likelihood"] == "medium"
+    assert content["risk"]["severity"] == "medium"
+    assert content["risk"]["level"] == "medium"
+    assert content["photo_matches"] is True
+    assert content["photo_summary"]
+
+
+async def test_get_manager_edited_version(client, seeded):
+    res = await client.get("/api/v1/reports/R-001/ai-reports/2", headers=MANAGER)
+
+    body = res.json()
+    assert body["source"] == "manager_edit"
+    assert body["based_on_version"] == 1
+    assert body["model"] is None
+    assert body["created_by"] == {"id": 2, "name": "김관리"}
+    assert body["content"]["title"] == "배관 연결부 주변 액체 누출 의심"
+
+
+async def test_worker_can_view_own_report_version(client, seeded):
+    """모바일 AI 보고서 모달, 타임라인 ref 로 작업자도 본인 제보의 보고서를 연다."""
+    res = await client.get("/api/v1/reports/R-002/ai-reports/1", headers=WORKER)
+
+    assert res.status_code == 200
+    # 중 × 상 = 상
+    assert res.json()["content"]["risk"]["level"] == "high"
+
+
+async def test_get_generated_version_after_submit(client, generator, seeded):
+    code = await submit(client)
+
+    res = await client.get(f"/api/v1/reports/{code}/ai-reports/1", headers=WORKER)
+
+    assert res.status_code == 200
+    assert res.json()["model"] == generator.model_name
+    assert res.json()["photo"] is not None
+
+
+async def test_get_version_not_found(client, seeded):
+    missing_version = await client.get("/api/v1/reports/R-002/ai-reports/2", headers=MANAGER)
+    missing_report = await client.get("/api/v1/reports/R-999/ai-reports/1", headers=MANAGER)
+    bad_version = await client.get("/api/v1/reports/R-002/ai-reports/abc", headers=MANAGER)
+
+    assert missing_version.status_code == 404
+    assert missing_version.json()["error"]["message"] == "AI 보고서를 찾을 수 없습니다 (v2)."
+    assert missing_report.status_code == 404
+    assert bad_version.status_code == 400
+
+
+async def test_get_version_permissions(client, db, seeded):
+    other_manager = await other_site_manager(db)
+    url = "/api/v1/reports/R-001/ai-reports/1"
+
+    other_worker = await client.get(url, headers=OTHER_WORKER)  # 남의 제보
+    other = await client.get(url, headers=other_manager)
+    anonymous = await client.get(url)
+
+    assert other_worker.status_code == 403
+    assert other_worker.json()["error"]["message"] == "본인이 등록한 제보만 볼 수 있습니다."
+    assert other.status_code == 403
+    assert anonymous.status_code == 401

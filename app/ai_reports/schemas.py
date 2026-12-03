@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, computed_field
 
 from app.ai_reports.models import AiReportSource
 from app.core.schemas import KSTDatetime, Schema, UserRef
+from app.reports.schemas import PhotoRef
 
 
 class AccidentType(StrEnum):
@@ -170,3 +171,12 @@ class AiReportVersionList(Schema):
     """GET /reports/{id}/ai-reports — 버전 목록, 오래된 순."""
 
     items: list[AiReportVersionItem]
+
+
+class AiReportDetailResponse(AiReportVersionItem):
+    """GET /reports/{id}/ai-reports/{version} — 특정 버전 본문.
+    「생성 당시 AI 보고서 · v1」 모달, 모바일 AI 보고서 모달, 타임라인 ref(kind=ai_report)."""
+
+    report_id: str  # 제보 코드 (R-001)
+    photo: PhotoRef | None  # 대표 사진 (원본 첫 장)
+    content: AiReportContent  # 보고서 본문. risk.level 은 서버 계산값

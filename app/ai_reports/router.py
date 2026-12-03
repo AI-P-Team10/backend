@@ -1,8 +1,8 @@
 from fastapi import APIRouter
 
 from app.ai_reports import service
-from app.ai_reports.schemas import AiReportVersionList
-from app.auth.dependencies import ManagerUser
+from app.ai_reports.schemas import AiReportDetailResponse, AiReportVersionList
+from app.auth.dependencies import CurrentUser, ManagerUser
 from app.db.session import DbSession
 
 # 경로는 제보 아래에 있지만 AI 보고서 도메인이라 라우터를 따로 둔다
@@ -15,3 +15,14 @@ async def list_ai_reports(report_id: str, user: ManagerUser, db: DbSession) -> A
     AI 생성 버전은 `model`, 관리자 수정 버전은 `created_by`와 `based_on_version`이 채워진다.
     AI 보고서가 아직 없으면(생성 중·실패) 빈 목록이다."""
     return await service.list_versions(db, report_id, user)
+
+
+@router.get("/{version}", summary="AI 보고서 특정 버전")
+async def get_ai_report(
+    report_id: str, version: int, user: CurrentUser, db: DbSession
+) -> AiReportDetailResponse:
+    """제보 상세와 같은 권한 (작업자 본인 제보, 관리자 같은 사업장).
+    「생성 당시 AI 보고서 · v1」 모달, 모바일 AI 보고서 모달, 타임라인 `ref.version`으로 연다.
+    `content`는 「현장 유해·위험요인 보고서」 양식이고 `risk.level`은 서버가 계산한 값이다.
+    `content.photo_matches`가 false 면 사진과 설명이 다를 수 있다는 경고를 보여준다."""
+    return await service.get_version(db, report_id, version, user)

@@ -7,8 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai_reports.models import AiReport, AiReportSource
 from app.core.errors import AppError, ErrorCode
 from app.core.schemas import KST, Page, UserRef
-from app.files.models import File, FileKind
-from app.files.service import file_url, get_attachable_files
+from app.files.models import FileKind
+from app.files.service import file_url, get_attachable_files, get_report_cover_photo
 from app.info_requests.models import InfoResponse
 from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import (
@@ -68,12 +68,7 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
             AiReport.report_id == report.id, AiReport.source == AiReportSource.AI
         )
     )
-    photo = await db.scalar(
-        select(File)
-        .where(File.report_id == report.id, File.kind == FileKind.ORIGINAL)
-        .order_by(File.sort_order, File.id)
-        .limit(1)
-    )
+    photo = await get_report_cover_photo(db, report.id)
     info_responses = (
         await db.scalars(
             select(InfoResponse)

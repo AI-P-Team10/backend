@@ -12,7 +12,8 @@
 VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성한다 (_lock).
 
 조회 (API)
-  GET /reports/{id}/ai-reports   버전 목록 (관리자)
+  GET /reports/{id}/ai-reports             버전 목록 (관리자)
+  GET /reports/{id}/ai-reports/{version}   특정 버전 본문 (제보를 볼 수 있는 사람)
 """
 
 import asyncio
@@ -23,11 +24,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai_reports.generator import GenerationError, ReportGenerator, ReportInput
 from app.ai_reports.models import AiReport, AiReportSource
-from app.ai_reports.schemas import AiReportContent, AiReportVersionItem, AiReportVersionList
+from app.ai_reports.schemas import (
+    AiReportContent,
+    AiReportDetailResponse,
+    AiReportVersionItem,
+    AiReportVersionList,
+)
+from app.core.errors import AppError, ErrorCode
 from app.core.schemas import UserRef
 from app.files.models import File, FileKind
+from app.files.service import file_url, get_report_cover_photo
 from app.files.storage import Storage
 from app.reports.models import AiStatus, Report
+from app.reports.schemas import PhotoRef
 from app.reports.service import get_viewable_report
 from app.timeline.models import EventType
 from app.timeline.service import add_event
@@ -211,4 +220,34 @@ async def list_versions(db: AsyncSession, code: str, user: User) -> AiReportVers
             )
             for ai_report, creator in rows
         ]
+    )
+
+
+async def get_version(
+    db: AsyncSession, code: str, version: int, user: User
+) -> AiReportDetailResponse:
+    """특정 버전 본문. 권한은 제보 상세와 같다 (작업자 본인 제보, 관리자 같은 사업장).
+    없는 버전이면 404. 본문은 AiReportContent 로 다시 검증해 risk.level 을 계산해 내려준다."""
+    report = await get_viewable_report(db, code, user)
+    row = (
+        await db.execute(
+            select(AiReport, User)
+            .outerjoin(User, User.id == AiReport.created_by)
+            .where(AiReport.report_id == report.id, AiReport.version == version)
+        )
+    ).first()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"AI 보고서를 찾을 수 없습니다 (v{version}).")
+    ai_report, creator = row
+    photo = await get_report_cover_photo(db, report.id)
+    return AiReportDetailResponse(
+        report_id=report.code,
+        version=ai_report.version,
+        source=ai_report.source,
+        based_on_version=ai_report.based_on_version,
+        model=ai_report.model,
+        created_by=UserRef.model_validate(creator) if creator else None,
+        created_at=ai_report.created_at,
+        photo=PhotoRef(id=photo.id, url=file_url(photo.id)) if photo else None,
+        content=AiReportContent.model_validate(ai_report.content),
     )
