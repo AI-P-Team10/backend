@@ -4,12 +4,13 @@ from fastapi import APIRouter, BackgroundTasks, Query, status
 
 from app.ai_reports.generator import ReportGeneratorDep
 from app.ai_reports.service import generate_ai_report
-from app.auth.dependencies import CurrentUser, WorkerUser
+from app.auth.dependencies import CurrentUser, ManagerUser, WorkerUser
 from app.core.schemas import Page
 from app.db.session import DbSession, SessionFactory
 from app.files.storage import StorageDep
 from app.reports import service
 from app.reports.schemas import (
+    ReportAcknowledgeResponse,
     ReportCreate,
     ReportCreateResponse,
     ReportDetailResponse,
@@ -68,3 +69,12 @@ async def get_report_timeline(report_id: str, user: CurrentUser, db: DbSession) 
     """오래된 순. 각 이벤트의 `ref`(kind + id 또는 version)로 해당 모달을 연다.
     권한은 제보 상세와 같다: 작업자는 본인 제보, 관리자는 같은 사업장 제보."""
     return await service.get_report_timeline(db, report_id, user)
+
+
+@router.post("/{report_id}/acknowledge", summary="관리자 제보 확인")
+async def acknowledge_report(
+    report_id: str, user: ManagerUser, db: DbSession
+) -> ReportAcknowledgeResponse:
+    """관리자만, 같은 사업장 제보. 미확인이면 검토 중으로 바꾸고 타임라인에 확인 기록을 남긴다.
+    이미 확인된 제보는 그대로 200 이라, 상세를 처음 열 때마다 호출해도 된다."""
+    return await service.acknowledge_report(db, report_id, user)

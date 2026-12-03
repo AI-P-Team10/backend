@@ -1,6 +1,7 @@
 import pytest
 
-from app.db.seed import seed
+from app.db.seed import SEED_PASSWORD_HASH, seed
+from app.users.models import Site, User, UserRole
 
 WORKER = {"X-User-Id": "1"}  # 김현장 (R-001, R-002, R-004 제보자)
 MANAGER = {"X-User-Id": "2"}  # 김관리
@@ -208,3 +209,73 @@ async def test_timeline_permissions(client, seeded):
     assert other.status_code == 403
     assert missing.status_code == 404
     assert anonymous.status_code == 401
+
+
+# ── POST /reports/{id}/acknowledge ─────────────────────────
+
+
+async def test_acknowledge_unreviewed_report(client, seeded):
+    res = await client.post("/api/v1/reports/R-003/acknowledge", headers=MANAGER)
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["id"] == "R-003"
+    assert body["status"] == "reviewing"
+    assert body["acknowledged_at"].endswith("+09:00")
+
+    detail = (await client.get("/api/v1/reports/R-003", headers=MANAGER)).json()
+    assert detail["status"] == "reviewing"
+    assert detail["times"]["acknowledged_at"] == body["acknowledged_at"]
+    timeline = (await client.get("/api/v1/reports/R-003/timeline", headers=MANAGER)).json()
+    last = timeline["items"][-1]
+    assert last["type"] == "ACKNOWLEDGED"
+    assert last["actor"] == {"id": 2, "name": "김관리"}
+
+
+async def test_acknowledge_twice_records_once(client, seeded):
+    first = await client.post("/api/v1/reports/R-003/acknowledge", headers=MANAGER)
+    second = await client.post("/api/v1/reports/R-003/acknowledge", headers=MANAGER)
+
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    timeline = (await client.get("/api/v1/reports/R-003/timeline", headers=MANAGER)).json()
+    assert [i["type"] for i in timeline["items"]].count("ACKNOWLEDGED") == 1
+
+
+@pytest.mark.parametrize(("code", "status"), [("R-002", "reviewing"), ("R-004", "done")])
+async def test_acknowledge_already_acknowledged_keeps_state(client, seeded, code, status):
+    """이미 확인된 제보(완료 포함)는 바꾸지 않고 200. 상세를 열 때마다 호출해도 된다."""
+    before = await client.get(f"/api/v1/reports/{code}/timeline", headers=MANAGER)
+    res = await client.post(f"/api/v1/reports/{code}/acknowledge", headers=MANAGER)
+    after = await client.get(f"/api/v1/reports/{code}/timeline", headers=MANAGER)
+
+    assert res.status_code == 200
+    assert res.json()["status"] == status
+    assert res.json()["acknowledged_at"] is not None
+    assert after.json() == before.json()
+
+
+async def test_acknowledge_permissions(client, seeded, db):
+    other_site = Site(name="B 사업장")
+    db.add(other_site)
+    await db.flush()
+    other_manager = User(
+        site_id=other_site.id, email="manager@b-site.kr", password_hash=SEED_PASSWORD_HASH,
+        name="박관리", role=UserRole.MANAGER,
+    )  # fmt: skip
+    db.add(other_manager)
+    await db.flush()
+
+    url = "/api/v1/reports/R-003/acknowledge"
+    worker = await client.post(url, headers=OTHER_WORKER)  # 본인 제보여도 작업자는 불가
+    other = await client.post(url, headers={"X-User-Id": str(other_manager.id)})
+    missing = await client.post("/api/v1/reports/R-999/acknowledge", headers=MANAGER)
+    anonymous = await client.post(url)
+
+    assert worker.status_code == 403
+    assert other.status_code == 403
+    assert other.json()["error"]["message"] == "다른 사업장의 제보입니다."
+    assert missing.status_code == 404
+    assert anonymous.status_code == 401
+    detail = (await client.get("/api/v1/reports/R-003", headers=MANAGER)).json()
+    assert detail["status"] == "unreviewed"

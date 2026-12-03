@@ -15,12 +15,14 @@ from app.reports.schemas import (
     InfoResponseRef,
     LatestAiReport,
     PhotoRef,
+    ReportAcknowledgeResponse,
     ReportCreate,
     ReportDetailResponse,
     ReportListItem,
     ReportListQuery,
     ReportTimes,
 )
+from app.reports.status import change_status
 from app.timeline.models import EventType
 from app.timeline.schemas import TimelineResponse
 from app.timeline.service import add_event, list_events
@@ -172,6 +174,23 @@ async def get_report_timeline(db: AsyncSession, code: str, user: User) -> Timeli
     """진행 타임라인. 볼 수 있는 사람은 제보 상세와 같다 (없으면 404, 권한 없으면 403)."""
     report = await get_viewable_report(db, code, user)
     return await list_events(db, report.id)
+
+
+async def acknowledge_report(db: AsyncSession, code: str, user: User) -> ReportAcknowledgeResponse:
+    """관리자 제보 확인: 미확인이면 검토 중으로 바꾸고 ACKNOWLEDGED 를 남긴다.
+
+    상세 화면을 열 때마다 호출해도 되도록, 이미 확인된 제보는 바꾸지 않고 그대로 돌려준다.
+    """
+    report = await get_viewable_report(db, code, user)
+    # 두 관리자가 동시에 열어도 이벤트가 한 번만 남도록 행을 잠그고 최신 상태를 다시 읽는다
+    report = await db.get(Report, report.id, with_for_update=True, populate_existing=True)
+    if report.status == ReportStatus.UNREVIEWED:
+        change_status(report, ReportStatus.REVIEWING)
+        await add_event(db, report_id=report.id, type=EventType.ACKNOWLEDGED, actor_id=user.id)
+        await db.commit()
+    return ReportAcknowledgeResponse(
+        id=report.code, status=report.status, acknowledged_at=report.acknowledged_at
+    )
 
 
 def report_code(report_id: int) -> str:
