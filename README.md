@@ -107,6 +107,7 @@ uv run fastapi dev app/main.py
 | GET | `/reports/{id}` | 제보 상세 (`id`는 `R-001` 형식 코드) |
 | GET | `/reports/{id}/timeline` | 진행 타임라인 |
 | POST | `/reports/{id}/acknowledge` | 관리자 제보 확인 (미확인 → 검토 중, 이미 확인됐으면 그대로) |
+| GET | `/reports/{id}/ai-reports` | AI 보고서 버전 목록 (관리자, 오래된 순) |
 | GET | `/health`, `/health/db`, `/health/ai` | 상태 확인 |
 
 공통 형식

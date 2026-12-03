@@ -1,6 +1,6 @@
-"""AI 보고서 생성 (백그라운드).
+"""AI 보고서: 생성(백그라운드)과 조회.
 
-흐름
+생성 흐름
   POST /reports 응답 → BackgroundTasks 로 generate_ai_report(report_id) 실행
     1. 입력 읽기     제보 위치·설비·설명 + 원본 사진 (세션을 짧게 쓰고 닫는다)
     2. VLM 호출      약 45초. 이 동안 DB 연결을 붙잡지 않는다
@@ -10,6 +10,9 @@
   서버가 재시작되면 BackgroundTasks 가 사라지므로, 시작 시 pending 제보를 다시 생성한다 (main.py).
 
 VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성한다 (_lock).
+
+조회 (API)
+  GET /reports/{id}/ai-reports   버전 목록 (관리자)
 """
 
 import asyncio
@@ -20,12 +23,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai_reports.generator import GenerationError, ReportGenerator, ReportInput
 from app.ai_reports.models import AiReport, AiReportSource
-from app.ai_reports.schemas import AiReportContent
+from app.ai_reports.schemas import AiReportContent, AiReportVersionItem, AiReportVersionList
+from app.core.schemas import UserRef
 from app.files.models import File, FileKind
 from app.files.storage import Storage
 from app.reports.models import AiStatus, Report
+from app.reports.service import get_viewable_report
 from app.timeline.models import EventType
 from app.timeline.service import add_event
+from app.users.models import User
 
 logger = logging.getLogger(__name__)
 
@@ -178,3 +184,31 @@ async def pending_report_ids(db: AsyncSession) -> list[int]:
         select(Report.id).where(Report.ai_status == AiStatus.PENDING).order_by(Report.id)
     )
     return list(rows)
+
+
+# ── 조회 API ────────────────────────────────────────────────
+
+
+async def list_versions(db: AsyncSession, code: str, user: User) -> AiReportVersionList:
+    """버전 목록 (A04 수정 이력). 오래된 순. 생성 전이거나 실패한 제보는 빈 목록이다.
+    볼 수 있는 범위는 제보 상세와 같다 (관리자만 호출하는 것은 router 가 막는다)."""
+    report = await get_viewable_report(db, code, user)
+    rows = await db.execute(
+        select(AiReport, User)
+        .outerjoin(User, User.id == AiReport.created_by)
+        .where(AiReport.report_id == report.id)
+        .order_by(AiReport.version)
+    )
+    return AiReportVersionList(
+        items=[
+            AiReportVersionItem(
+                version=ai_report.version,
+                source=ai_report.source,
+                based_on_version=ai_report.based_on_version,
+                model=ai_report.model,
+                created_by=UserRef.model_validate(creator) if creator else None,
+                created_at=ai_report.created_at,
+            )
+            for ai_report, creator in rows
+        ]
+    )
