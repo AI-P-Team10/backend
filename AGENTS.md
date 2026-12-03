@@ -41,7 +41,7 @@ make psql                                 # 개발 DB 접속 (EXPLAIN ANALYZE �
    - `feat: 회원가입 API 추가`, `fix: 로그인 시 500 에러 수정`
    - 하나의 커밋에는 하나의 논리적 변경만 담는다.
 4. **PR**: `main` 대상으로 연다. 제목은 커밋 규칙과 같은 형식이고, 본문은 PR 템플릿(`.github/pull_request_template.md`)을 채운다. `Closes #<이슈번호>` 필수.
-   - 머지는 리뷰를 거친 뒤 사람이 한다. **`main`에 직접 push하지 않는다.**
+   - **`main`에 직접 push하지 않는다.** PR은 squash 머지한다.
    - **실행 결과 첨부**: 리뷰어가 코드를 실행하지 않고도 결과를 볼 수 있게, 본문 「실행 결과」에 아래 캡처를 붙인다. 아래 「PR 실행 결과 캡처」 참고.
 5. AI 도구의 Co-Authored-By나 "Generated with ..." 문구는 커밋과 PR에 넣지 않는다.
 
