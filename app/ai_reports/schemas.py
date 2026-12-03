@@ -29,6 +29,9 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field, computed_field
 
+from app.ai_reports.models import AiReportSource
+from app.core.schemas import KSTDatetime, Schema, UserRef
+
 
 class AccidentType(StrEnum):
     """예상 사고 유형 (산업재해 발생 형태 분류 기준)."""
@@ -147,3 +150,23 @@ class AiReportContent(AiReportDraft):
     """저장되는 보고서 본문 = 1단계 사진 묘사 + 2단계 초안. 관리자 수정본도 이 형태로 검증한다."""
 
     photo_summary: str = Field(description="사진에 실제로 보이는 것 (1단계, 설명을 보기 전 작성)")
+
+
+# ── API 응답 ────────────────────────────────────────────────
+
+
+class AiReportVersionItem(Schema):
+    """버전 하나의 정보 (A04 「수정 이력」 한 줄)."""
+
+    version: int
+    source: AiReportSource  # ai(AI 생성) / manager_edit(관리자 수정)
+    based_on_version: int | None  # 관리자 수정본이 고친 원래 버전
+    model: str | None  # AI 생성일 때 모델 이름
+    created_by: UserRef | None  # 관리자 수정일 때 수정한 사람
+    created_at: KSTDatetime
+
+
+class AiReportVersionList(Schema):
+    """GET /reports/{id}/ai-reports — 버전 목록, 오래된 순."""
+
+    items: list[AiReportVersionItem]
