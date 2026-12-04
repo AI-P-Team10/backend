@@ -31,7 +31,9 @@ class InfoRequest(Base):
 class InfoResponse(Base):
     __tablename__ = "info_responses"
     # 제보의 추가 제출 목록 (AI 다시 생성 입력): report_id 조건, created_at·id 정렬
-    __table_args__ = (Index("ix_info_responses_report_id_created_at", "report_id", "created_at", "id"),)
+    __table_args__ = (
+        Index("ix_info_responses_report_id_created_at", "report_id", "created_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     request_id: Mapped[int] = mapped_column(ForeignKey("info_requests.id"))
