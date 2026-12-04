@@ -11,9 +11,13 @@
 
 VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성한다 (_lock).
 
-조회 (API)
-  GET /reports/{id}/ai-reports             버전 목록 (관리자)
-  GET /reports/{id}/ai-reports/{version}   특정 버전 본문 (제보를 볼 수 있는 사람)
+조회·수정 (API)
+  GET  /reports/{id}/ai-reports                       버전 목록 (관리자)
+  GET  /reports/{id}/ai-reports/{version}             특정 버전 본문 (제보를 볼 수 있는 사람)
+  POST /reports/{id}/ai-reports/{version}/revisions   관리자 수정 → 새 버전 (관리자)
+
+버전 번호는 항상 제보 행을 FOR UPDATE 로 잠근 뒤 _next_version() 으로 정한다
+(AI 생성과 관리자 수정이 동시에 저장돼도 번호가 겹치지 않게).
 """
 
 import asyncio
@@ -27,6 +31,7 @@ from app.ai_reports.models import AiReport, AiReportSource
 from app.ai_reports.schemas import (
     AiReportContent,
     AiReportDetailResponse,
+    AiReportRevisionCreate,
     AiReportVersionItem,
     AiReportVersionList,
 )
@@ -35,7 +40,7 @@ from app.core.schemas import UserRef
 from app.files.models import File, FileKind
 from app.files.service import file_url, get_report_cover_photo
 from app.files.storage import Storage
-from app.reports.models import AiStatus, Report
+from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import PhotoRef
 from app.reports.service import get_viewable_report
 from app.timeline.models import EventType
@@ -135,15 +140,10 @@ async def _save_result(
     """3. 성공 결과 저장: ai_reports 새 버전, 제보 제목 갱신, succeeded, AI_REPORT_GENERATED."""
     async with session_factory() as db:
         try:
-            # 제보 행을 잠그고 버전 번호를 정한다. 관리자 수정·다시 생성도 같은 방식으로 잠가야
-            # max(version)+1 이 겹치지 않는다 (겹치면 unique 제약 위반)
             report = await db.get(Report, report_id, with_for_update=True)
             if report is None:
                 return
-            last = await db.scalar(
-                select(func.max(AiReport.version)).where(AiReport.report_id == report_id)
-            )
-            version = (last or 0) + 1
+            version = await _next_version(db, report_id)
             db.add(
                 AiReport(
                     report_id=report_id,
@@ -167,6 +167,15 @@ async def _save_result(
         except Exception:
             await db.rollback()
             raise
+
+
+async def _next_version(db: AsyncSession, report_id: int) -> int:
+    """다음 버전 번호 = max(version) + 1. 호출 전에 제보 행을 FOR UPDATE 로 잠가야 한다.
+    잠그지 않으면 두 저장이 같은 번호를 골라 unique 제약 위반이 난다."""
+    last = await db.scalar(
+        select(func.max(AiReport.version)).where(AiReport.report_id == report_id)
+    )
+    return (last or 0) + 1
 
 
 async def _mark_failed(
@@ -250,4 +259,61 @@ async def get_version(
         created_at=ai_report.created_at,
         photo=PhotoRef(id=photo.id, url=file_url(photo.id)) if photo else None,
         content=AiReportContent.model_validate(ai_report.content),
+    )
+
+
+# ── 수정 API ────────────────────────────────────────────────
+
+
+async def create_revision(
+    db: AsyncSession, code: str, version: int, data: AiReportRevisionCreate, user: User
+) -> AiReportVersionItem:
+    """관리자 수정 저장 (A04). 기존 버전은 그대로 두고 새 버전(manager_edit)을 만든다.
+    1. 같은 사업장 제보인지 확인하고 제보 행을 잠근다 (버전 번호, 상태 확인을 최신 값으로)
+    2. 고친 기준 버전이 없으면 404, 완료된 제보·AI 다시 생성 중이면 409
+    3. 새 버전 저장 + 제보 제목을 수정본 제목으로 + REPORT_REVISED (ref: 새 버전)
+    본문은 요청 검증(AiReportContent)을 통과한 값이고, risk.level 은 서버가 계산해 저장한다."""
+    report = await get_viewable_report(db, code, user)
+    report = await db.get(Report, report.id, with_for_update=True, populate_existing=True)
+
+    base = await db.scalar(
+        select(AiReport.id).where(AiReport.report_id == report.id, AiReport.version == version)
+    )
+    if base is None:
+        raise AppError(ErrorCode.NOT_FOUND, f"AI 보고서를 찾을 수 없습니다 (v{version}).")
+    if report.status == ReportStatus.DONE:
+        raise AppError(ErrorCode.INVALID_STATE, "조치가 완료된 제보는 보고서를 수정할 수 없습니다.")
+    if report.ai_status == AiStatus.PENDING:
+        raise AppError(
+            ErrorCode.INVALID_STATE, "AI 보고서를 다시 생성하는 중이라 수정할 수 없습니다."
+        )
+
+    new_version = await _next_version(db, report.id)
+    ai_report = AiReport(
+        report_id=report.id,
+        version=new_version,
+        source=AiReportSource.MANAGER_EDIT,
+        based_on_version=version,
+        content=data.content.model_dump(mode="json"),
+        created_by=user.id,
+    )
+    db.add(ai_report)
+    report.title = data.content.title
+    await add_event(
+        db,
+        report_id=report.id,
+        type=EventType.REPORT_REVISED,
+        actor_id=user.id,
+        ref_kind="ai_report",
+        ref_id=new_version,
+    )
+    await db.commit()
+    await db.refresh(ai_report, ["created_at"])  # DB 기본값이라 저장 후 다시 읽는다
+    return AiReportVersionItem(
+        version=ai_report.version,
+        source=ai_report.source,
+        based_on_version=ai_report.based_on_version,
+        model=None,
+        created_by=UserRef.model_validate(user),
+        created_at=ai_report.created_at,
     )

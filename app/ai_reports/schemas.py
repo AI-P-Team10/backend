@@ -173,6 +173,14 @@ class AiReportVersionList(Schema):
     items: list[AiReportVersionItem]
 
 
+class AiReportRevisionCreate(Schema):
+    """POST /reports/{id}/ai-reports/{version}/revisions — 관리자 수정 저장.
+    본문 전체를 보낸다 (GET 으로 받은 content 를 고쳐서 그대로). risk.level 은 보내도 무시하고
+    서버가 가능성 × 중대성으로 다시 계산한다."""
+
+    content: AiReportContent
+
+
 class AiReportDetailResponse(AiReportVersionItem):
     """GET /reports/{id}/ai-reports/{version} — 특정 버전 본문.
     「생성 당시 AI 보고서 · v1」 모달, 모바일 AI 보고서 모달, 타임라인 ref(kind=ai_report)."""

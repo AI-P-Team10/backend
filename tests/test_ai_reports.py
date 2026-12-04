@@ -1,8 +1,11 @@
 """AI 보고서 조회 API (생성은 test_ai_generation.py)."""
 
 import pytest
+from sqlalchemy import select
 
 from app.db.seed import SEED_PASSWORD_HASH, seed
+from app.reports.models import AiStatus, Report
+from app.timeline.models import EventType, TimelineEvent
 from app.users.models import Site, User, UserRole
 from tests.test_report_create import body, upload
 
@@ -184,4 +187,140 @@ async def test_get_version_permissions(client, db, seeded):
     assert other_worker.status_code == 403
     assert other_worker.json()["error"]["message"] == "본인이 등록한 제보만 볼 수 있습니다."
     assert other.status_code == 403
+    assert anonymous.status_code == 401
+
+
+# ── POST /reports/{id}/ai-reports/{version}/revisions ──────
+
+
+async def edited_content(client, code: str = "R-002", version: int = 1) -> dict:
+    """화면처럼 GET 으로 받은 본문을 고쳐서 보낸다 (risk.level 도 그대로 들어 있음)."""
+    res = await client.get(f"/api/v1/reports/{code}/ai-reports/{version}", headers=MANAGER)
+    content = res.json()["content"]
+    content["title"] = "절단기 보호 덮개 이탈 확인"
+    content["check_items"] = ["보호 덮개 고정 볼트 상태", "인터록 작동 여부"]
+    content["risk"] |= {"likelihood": "low", "severity": "low", "level": "high"}
+    return content
+
+
+async def test_create_revision(client, db, seeded):
+    content = await edited_content(client)
+
+    res = await client.post(
+        "/api/v1/reports/R-002/ai-reports/1/revisions", headers=MANAGER, json={"content": content}
+    )
+
+    assert res.status_code == 201
+    created = res.json()
+    assert created["version"] == 2
+    assert created["source"] == "manager_edit"
+    assert created["based_on_version"] == 1
+    assert created["model"] is None
+    assert created["created_by"] == {"id": 2, "name": "김관리"}
+    assert created["created_at"].endswith("+09:00")
+
+    saved = (await client.get("/api/v1/reports/R-002/ai-reports/2", headers=MANAGER)).json()
+    assert saved["content"]["title"] == "절단기 보호 덮개 이탈 확인"
+    assert saved["content"]["check_items"] == ["보호 덮개 고정 볼트 상태", "인터록 작동 여부"]
+    # 클라이언트가 보낸 level(high)이 아니라 하 × 하 = 하
+    assert saved["content"]["risk"]["level"] == "low"
+
+    # 원래 버전은 그대로
+    original = (await client.get("/api/v1/reports/R-002/ai-reports/1", headers=MANAGER)).json()
+    assert original["content"]["title"] != "절단기 보호 덮개 이탈 확인"
+
+    detail = (await client.get("/api/v1/reports/R-002", headers=MANAGER)).json()
+    assert detail["title"] == "절단기 보호 덮개 이탈 확인"
+    assert detail["latest_ai_report"]["version"] == 2
+
+    timeline = (await client.get("/api/v1/reports/R-002/timeline", headers=MANAGER)).json()
+    last = timeline["items"][-1]
+    assert last["type"] == "REPORT_REVISED"
+    assert last["actor"] == {"id": 2, "name": "김관리"}
+    assert last["ref"]["kind"] == "ai_report"
+    assert last["ref"]["version"] == 2
+
+
+async def test_revision_based_on_older_version(client, seeded):
+    """R-001 은 v2 까지 있다. v1 을 기준으로 고쳐도 다음 번호(v3)가 된다."""
+    content = await edited_content(client, "R-001", 1)
+
+    res = await client.post(
+        "/api/v1/reports/R-001/ai-reports/1/revisions", headers=MANAGER, json={"content": content}
+    )
+
+    assert res.status_code == 201
+    assert (res.json()["version"], res.json()["based_on_version"]) == (3, 1)
+
+
+async def test_revision_validation(client, seeded):
+    content = await edited_content(client)
+    url = "/api/v1/reports/R-002/ai-reports/1/revisions"
+
+    no_items = await client.post(
+        url, headers=MANAGER, json={"content": content | {"check_items": []}}
+    )
+    bad_level = await client.post(
+        url,
+        headers=MANAGER,
+        json={"content": content | {"risk": content["risk"] | {"severity": "very_high"}}},
+    )
+    missing = await client.post(url, headers=MANAGER, json={})
+
+    assert no_items.status_code == 400
+    assert no_items.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert bad_level.status_code == 400
+    assert missing.status_code == 400
+
+
+async def test_revision_not_found(client, seeded):
+    content = await edited_content(client)
+
+    no_version = await client.post(
+        "/api/v1/reports/R-002/ai-reports/5/revisions", headers=MANAGER, json={"content": content}
+    )
+    no_report = await client.post(
+        "/api/v1/reports/R-999/ai-reports/1/revisions", headers=MANAGER, json={"content": content}
+    )
+
+    assert no_version.status_code == 404
+    assert no_version.json()["error"]["message"] == "AI 보고서를 찾을 수 없습니다 (v5)."
+    assert no_report.status_code == 404
+
+
+async def test_revision_invalid_state(client, db, seeded):
+    content = await edited_content(client)
+    r3 = await db.scalar(select(Report).where(Report.code == "R-003"))
+    r3.ai_status = AiStatus.PENDING  # 다시 생성 중
+    await db.flush()
+
+    done = await client.post(
+        "/api/v1/reports/R-004/ai-reports/1/revisions", headers=MANAGER, json={"content": content}
+    )
+    pending = await client.post(
+        "/api/v1/reports/R-003/ai-reports/1/revisions", headers=MANAGER, json={"content": content}
+    )
+
+    assert done.status_code == 409
+    assert done.json()["error"]["message"] == "조치가 완료된 제보는 보고서를 수정할 수 없습니다."
+    assert pending.status_code == 409
+    assert pending.json()["error"]["code"] == "INVALID_STATE"
+    events = await db.scalars(
+        select(TimelineEvent).where(TimelineEvent.type == EventType.REPORT_REVISED)
+    )
+    assert len(events.all()) == 1  # 시드의 R-001 v2 뿐
+
+
+async def test_revision_permissions(client, db, seeded):
+    content = await edited_content(client)
+    other_manager = await other_site_manager(db)
+    url = "/api/v1/reports/R-002/ai-reports/1/revisions"
+
+    worker = await client.post(url, headers=WORKER, json={"content": content})  # 본인 제보여도
+    other = await client.post(url, headers=other_manager, json={"content": content})
+    anonymous = await client.post(url, json={"content": content})
+
+    assert worker.status_code == 403
+    assert other.status_code == 403
+    assert other.json()["error"]["message"] == "다른 사업장의 제보입니다."
     assert anonymous.status_code == 401
