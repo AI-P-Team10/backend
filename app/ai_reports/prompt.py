@@ -20,13 +20,14 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from app.ai_reports.generator import AdditionalInfo
 
-PROMPT_VERSION = "2026-12-04.1"
+PROMPT_VERSION = "2026-12-04.2"
 
 PHOTO_SYSTEM_PROMPT = """\
 너는 제조 현장 사진을 객관적으로 묘사하는 보조자다.
-사진에 실제로 보이는 것만 2~3문장으로 묘사해 photo_summary 에 쓴다: 어떤 장소인지, 무엇이 있는지, 어떤 상태인지.
+사진에 실제로 보이는 것만 묘사해 photo_summary 에 쓴다: 어떤 장소인지, 무엇이 있는지, 어떤 상태인지.
 보이지 않는 것(물질명, 원인, 위치 이름, 설비 번호)은 쓰지 않는다. 확실하지 않으면 '~로 보임'이라고 쓴다.
 현장 사진이 아니거나 무엇인지 알 수 없으면 그대로 쓴다. 예) 추상적인 파란 곡선 무늬 이미지로, 현장 사진으로 보이지 않음.
+사진이 여러 장이면 한 장도 빠뜨리지 않고 장마다 '1번 사진: ...', '2번 사진: ...'처럼 1~2문장씩 묘사한다.
 문체는 개조식 명사형 종결(~있음, ~보임). 한국어로 쓴다.
 """
 
@@ -71,6 +72,13 @@ SYSTEM_PROMPT = """\
 - check_items: 관리자가 현장에서 확인할 사항 1~5개. 확인 방법이 드러나게 쓴다
 - limitations: 사진·설명만으로 알 수 없는 것. 없으면 null
 """
+
+
+def build_photo_prompt(image_count: int) -> str:
+    """1단계 사용자 메시지. 여러 장이면 장 수를 알려 빠뜨리지 않게 한다."""
+    if image_count > 1:
+        return f"사진 {image_count}장을 모두 묘사하라."
+    return "사진을 묘사하라."
 
 
 def build_user_prompt(

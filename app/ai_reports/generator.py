@@ -17,7 +17,12 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel, ValidationError
 
-from app.ai_reports.prompt import PHOTO_SYSTEM_PROMPT, SYSTEM_PROMPT, build_user_prompt
+from app.ai_reports.prompt import (
+    PHOTO_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+    build_photo_prompt,
+    build_user_prompt,
+)
 from app.ai_reports.schemas import AiReportContent, AiReportDraft, PhotoDescription
 from app.core.config import settings
 
@@ -93,7 +98,7 @@ class OllamaReportGenerator:
             PhotoDescription,
             [
                 {"role": "system", "content": PHOTO_SYSTEM_PROMPT},
-                {"role": "user", "content": "사진을 묘사하라.", "images": images},
+                {"role": "user", "content": build_photo_prompt(len(images)), "images": images},
             ],
         )
         # ② 글만. 사진 근거는 ①의 묘사만 쓴다

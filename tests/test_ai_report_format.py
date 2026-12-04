@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from app.ai_reports.generator import AdditionalInfo
 from app.ai_reports.models import AiReport
-from app.ai_reports.prompt import SYSTEM_PROMPT, build_user_prompt
+from app.ai_reports.prompt import SYSTEM_PROMPT, build_photo_prompt, build_user_prompt
 from app.ai_reports.schemas import AccidentType, AiReportContent, AiReportDraft, Level, risk_level
 from app.db.seed import seed
 
@@ -131,3 +131,8 @@ async def test_seed_ai_reports_match_format(db):
     assert reports
     for report in reports:
         AiReportContent.model_validate(report.content)
+
+
+def test_photo_prompt_counts_images():
+    assert build_photo_prompt(1) == "사진을 묘사하라."
+    assert build_photo_prompt(2) == "사진 2장을 모두 묘사하라."

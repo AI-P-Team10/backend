@@ -122,7 +122,7 @@ class RiskAssessment(BaseModel):
 class PhotoDescription(BaseModel):
     """1단계(사진만) 응답."""
 
-    photo_summary: str = Field(description="사진에 실제로 보이는 것만 2~3문장으로 묘사")
+    photo_summary: str = Field(description="사진에 실제로 보이는 것만 묘사. 여러 장이면 장마다")
 
 
 class AiReportDraft(BaseModel):
