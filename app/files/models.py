@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, created_at_column, str_enum
@@ -18,6 +18,12 @@ class File(Base):
     report_id / info_response_id / action_id 중 하나를 채운다."""
 
     __tablename__ = "files"
+    __table_args__ = (
+        # 제보 원본 사진 (대표 사진, AI 생성 입력): report_id + kind 조건, sort_order·id 정렬
+        Index("ix_files_report_id_kind", "report_id", "kind", "sort_order", "id"),
+        # 추가 제출 사진 (AI 다시 생성 입력)
+        Index("ix_files_info_response_id", "info_response_id", "sort_order", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     uploader_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
