@@ -56,6 +56,49 @@ async def test_requires_login(client, seeded):
     assert res.status_code == 401
 
 
+# ── GET /reports/{id}/submission 제출 원본 ──────────────────
+
+
+async def test_get_report_submission(client, seeded):
+    res = await client.get("/api/v1/reports/R-001/submission", headers=WORKER)
+
+    assert res.status_code == 200
+    body = res.json()
+    # R-001 은 원본 1장 + 추가 제출 1장. 추가 제출 사진은 들어가지 않는다
+    assert len(body.pop("photos")) == 1
+    assert body == {
+        "report_id": "R-001",
+        "submitted_at": "2026-11-30T10:20:00+09:00",
+        "reporter": {"id": 1, "name": "김현장"},
+        "location": "A동 / 생산 1구역",
+        "equipment": "펌프 P-02",
+        "description": "배관 연결부 아래에 액체가 고여요.",
+    }
+
+
+async def test_report_submission_photo_is_signed_url(client, seeded):
+    detail = (await client.get("/api/v1/reports/R-001", headers=MANAGER)).json()
+    res = await client.get("/api/v1/reports/R-001/submission", headers=MANAGER)
+
+    photo = res.json()["photos"][0]
+    assert photo == detail["photo"]  # 대표 사진 = 원본 첫 장
+    assert photo["url"].startswith(f"/files/{photo['id']}?exp=")
+
+
+@pytest.mark.parametrize(
+    ("headers", "code", "status", "error"),
+    [
+        (OTHER_WORKER, "R-001", 403, "FORBIDDEN"),
+        (MANAGER, "R-999", 404, "NOT_FOUND"),
+        ({}, "R-001", 401, "UNAUTHORIZED"),
+    ],
+)
+async def test_report_submission_errors(client, seeded, headers, code, status, error):
+    res = await client.get(f"/api/v1/reports/{code}/submission", headers=headers)
+    assert res.status_code == status
+    assert res.json()["error"]["code"] == error
+
+
 # ── GET /reports 목록 ──────────────────────────────────────
 
 

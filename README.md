@@ -14,7 +14,7 @@
 | 기능 | 설명 | 상태 |
 |---|---|---|
 | 사진 업로드 | JPEG·PNG·WebP·HEIC (HEIC는 JPEG로 변환), 만료 시간이 있는 서명 URL로 조회 | ✅ |
-| 제보 | 제출, 목록(검색·상태·기간 필터, 페이지), 상세, 진행 타임라인 | ✅ |
+| 제보 | 제출, 목록(검색·상태·기간 필터, 페이지), 상세, 제출 원본, 진행 타임라인 | ✅ |
 | AI 보고서 생성 | 제보 제출 후 백그라운드에서 Ollama VLM으로 초안 생성 | ✅ |
 | AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ✅ |
 | 제보 확인 | 관리자가 확인하면 검토 중으로 바뀜 | ✅ |
@@ -105,6 +105,7 @@ uv run fastapi dev app/main.py
 | POST | `/reports` | 제보 제출 (작업자) |
 | GET | `/reports` | 제보 목록 (`status`, `q`, `from`, `to`, `page`, `size`) |
 | GET | `/reports/{id}` | 제보 상세 (`id`는 `R-001` 형식 코드) |
+| GET | `/reports/{id}/submission` | 작업자 제출 원본 (위치·설비·설명, 원본 사진 전체) |
 | GET | `/reports/{id}/timeline` | 진행 타임라인 |
 | POST | `/reports/{id}/acknowledge` | 관리자 제보 확인 (미확인 → 검토 중, 이미 확인됐으면 그대로) |
 | GET | `/reports/{id}/ai-reports` | AI 보고서 버전 목록 (관리자, 오래된 순) |
