@@ -10,6 +10,7 @@
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +31,7 @@ from app.ai_reports.schemas import (
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
 from app.files.models import File, FileKind
+from app.files.storage import Storage, get_storage
 from app.info_requests.models import InfoRequest, InfoRequestStatus, InfoResponse
 from app.master.models import Equipment, Location
 from app.reports.models import AiStatus, Report, ReportStatus
@@ -103,7 +105,20 @@ def ai_content(
     return content.model_dump(mode="json")
 
 
-async def seed(db: AsyncSession) -> None:
+SEED_PHOTO_DIR = Path(__file__).parent / "seed_photos"  # 출처는 seed_photos/README.md
+
+
+async def save_photo(storage: Storage | None, key: str) -> int:
+    """시드 사진을 저장소 key 에 복사하고 크기를 돌려준다.
+    storage 가 없으면(대부분의 테스트) 복사하지 않고 크기만 쓴다."""
+    data = (SEED_PHOTO_DIR / Path(key).name).read_bytes()
+    if storage is not None:
+        await storage.save(key, data)
+    return len(data)
+
+
+async def seed(db: AsyncSession, storage: Storage | None = None) -> None:
+    """전체 데이터를 지우고 다시 넣는다. storage 를 넘기면 시드 사진 파일도 저장소에 복사한다."""
     await truncate_all(db)
 
     # 사업장 · 사용자
@@ -186,12 +201,13 @@ async def seed(db: AsyncSession) -> None:
     db.add_all([r1, r2, r3, r4])
     await db.flush()
 
-    # 사진 (실제 파일은 없음, 경로만)
+    # 사진: app/db/seed_photos/ 의 파일을 저장소 seed/ 에 복사한다 (storage 가 없으면 경로만)
     for i, r in enumerate([r1, r2, r3, r4], start=1):
+        key = f"seed/report-{i}.jpg"
         db.add(
             File(
                 uploader_id=r.reporter_id, kind=FileKind.ORIGINAL, report_id=r.id,
-                path=f"seed/report-{i}.jpg", mime="image/jpeg", size=1_830_211,
+                path=key, mime="image/jpeg", size=await save_photo(storage, key),
                 created_at=r.submitted_at,
             )
         )  # fmt: skip
@@ -327,7 +343,8 @@ async def seed(db: AsyncSession) -> None:
     db.add(
         File(
             uploader_id=worker.id, kind=FileKind.ADDITIONAL, info_response_id=ir1.id,
-            path="seed/report-1-additional.jpg", mime="image/jpeg", size=1_524_002,
+            path="seed/report-1-additional.jpg", mime="image/jpeg",
+            size=await save_photo(storage, "seed/report-1-additional.jpg"),
             created_at=kst(11, 30, 10, 55),
         )
     )  # fmt: skip
@@ -383,7 +400,7 @@ async def seed(db: AsyncSession) -> None:
 
 async def main() -> None:
     async with SessionLocal() as db:
-        await seed(db)
+        await seed(db, get_storage())
     await engine.dispose()
     print("시드 완료: 사용자 3명(1=김현장, 2=김관리, 3=이작업), 제보 R-001~R-004")
 
