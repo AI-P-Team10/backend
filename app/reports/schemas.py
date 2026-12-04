@@ -40,6 +40,7 @@ class ReportDetailResponse(Schema):
     title: str | None
     status: ReportStatus
     ai_status: AiStatus
+    ai_error: str | None  # AI 보고서 생성 실패 이유 (failed 일 때만). 다시 생성하면 null
     awaiting_info: bool
     location: str
     equipment: str | None

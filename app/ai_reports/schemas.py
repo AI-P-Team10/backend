@@ -29,6 +29,11 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field, computed_field
 
+from app.ai_reports.models import AiReportSource
+from app.core.schemas import KSTDatetime, Schema, UserRef
+from app.reports.models import AiStatus
+from app.reports.schemas import PhotoRef
+
 
 class AccidentType(StrEnum):
     """예상 사고 유형 (산업재해 발생 형태 분류 기준)."""
@@ -117,7 +122,7 @@ class RiskAssessment(BaseModel):
 class PhotoDescription(BaseModel):
     """1단계(사진만) 응답."""
 
-    photo_summary: str = Field(description="사진에 실제로 보이는 것만 2~3문장으로 묘사")
+    photo_summary: str = Field(description="사진에 실제로 보이는 것만 묘사. 여러 장이면 장마다")
 
 
 class AiReportDraft(BaseModel):
@@ -147,3 +152,46 @@ class AiReportContent(AiReportDraft):
     """저장되는 보고서 본문 = 1단계 사진 묘사 + 2단계 초안. 관리자 수정본도 이 형태로 검증한다."""
 
     photo_summary: str = Field(description="사진에 실제로 보이는 것 (1단계, 설명을 보기 전 작성)")
+
+
+# ── API 응답 ────────────────────────────────────────────────
+
+
+class AiReportVersionItem(Schema):
+    """버전 하나의 정보 (A04 「수정 이력」 한 줄)."""
+
+    version: int
+    source: AiReportSource  # ai(AI 생성) / manager_edit(관리자 수정)
+    based_on_version: int | None  # 관리자 수정본이 고친 원래 버전
+    model: str | None  # AI 생성일 때 모델 이름
+    created_by: UserRef | None  # 관리자 수정일 때 수정한 사람
+    created_at: KSTDatetime
+
+
+class AiReportVersionList(Schema):
+    """GET /reports/{id}/ai-reports — 버전 목록, 오래된 순."""
+
+    items: list[AiReportVersionItem]
+
+
+class AiReportRevisionCreate(Schema):
+    """POST /reports/{id}/ai-reports/{version}/revisions — 관리자 수정 저장.
+    본문 전체를 보낸다 (GET 으로 받은 content 를 고쳐서 그대로). risk.level 은 보내도 무시하고
+    서버가 가능성 × 중대성으로 다시 계산한다."""
+
+    content: AiReportContent
+
+
+class AiReportRegenerateResponse(Schema):
+    """POST /reports/{id}/ai-reports/regenerate — 202. 결과는 제보 상세의 ai_status 로 확인한다."""
+
+    ai_status: AiStatus  # 항상 pending
+
+
+class AiReportDetailResponse(AiReportVersionItem):
+    """GET /reports/{id}/ai-reports/{version} — 특정 버전 본문.
+    「생성 당시 AI 보고서 · v1」 모달, 모바일 AI 보고서 모달, 타임라인 ref(kind=ai_report)."""
+
+    report_id: str  # 제보 코드 (R-001)
+    photo: PhotoRef | None  # 대표 사진 (원본 첫 장)
+    content: AiReportContent  # 보고서 본문. risk.level 은 서버 계산값

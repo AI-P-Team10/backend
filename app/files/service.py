@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.schemas import KST
-from app.files.models import File
+from app.files.models import File, FileKind
 from app.files.storage import Storage
 from app.users.models import User
 
@@ -167,6 +167,16 @@ async def get_attachable_files(db: AsyncSession, uploader: User, file_ids: list[
 
 
 # ── 조회 ──────────────────────────────────────────────────
+
+
+async def get_report_cover_photo(db: AsyncSession, report_id: int) -> File | None:
+    """제보 대표 사진: 작업자가 처음 올린 원본 중 첫 장 (제보 상세, AI 보고서 화면)."""
+    return await db.scalar(
+        select(File)
+        .where(File.report_id == report_id, File.kind == FileKind.ORIGINAL)
+        .order_by(File.sort_order, File.id)
+        .limit(1)
+    )
 
 
 async def get_signed_file(

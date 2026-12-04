@@ -2,6 +2,7 @@ from sqlalchemy import func, select
 
 from app.ai_reports.models import AiReport
 from app.db.seed import seed
+from app.files.models import File
 from app.reports.models import Report, ReportStatus
 from app.timeline.models import TimelineEvent
 from app.users.models import User
@@ -26,3 +27,32 @@ async def test_seed_runs_and_is_idempotent(db):
         == 2
     )
     assert await db.scalar(select(func.count()).select_from(TimelineEvent)) == 16
+
+
+async def test_seed_copies_photos_to_storage(client, db, storage):
+    """storage 를 넘기면 시드 사진이 저장소에 복사돼, 상세의 사진 주소로 바로 받을 수 있다."""
+    await seed(db, storage)
+
+    paths = (await db.scalars(select(File.path).order_by(File.id))).all()
+    assert len(paths) == 5  # 제보 4장 + R-001 추가 제출 1장
+    for path in paths:
+        assert await storage.read(path)
+
+    detail = await client.get("/api/v1/reports/R-001", headers={"X-User-Id": "2"})
+    photo = await client.get(f"/api/v1{detail.json()['photo']['url']}")  # 인증 헤더 없이
+    assert photo.status_code == 200
+    assert photo.headers["content-type"] == "image/jpeg"
+
+
+async def test_seed_report_can_be_regenerated(client, db, storage):
+    """시드 제보도 사진이 있어서 다시 생성할 수 있다 (생성은 FakeGenerator)."""
+    await seed(db, storage)
+
+    res = await client.post(
+        "/api/v1/reports/R-002/ai-reports/regenerate", headers={"X-User-Id": "2"}
+    )
+
+    assert res.status_code == 202
+    detail = (await client.get("/api/v1/reports/R-002", headers={"X-User-Id": "2"})).json()
+    assert (detail["ai_status"], detail["ai_error"]) == ("succeeded", None)
+    assert detail["latest_ai_report"]["version"] == 2

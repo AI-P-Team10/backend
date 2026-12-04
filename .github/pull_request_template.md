@@ -11,7 +11,8 @@ Closes #
 - `make test`
 
 ## 실행 결과
-<!-- 만든 결과물: API 응답 JSON, 화면 캡처 등. 없으면 지운다 -->
+<!-- API를 추가·변경했으면 Swagger 실행 화면 캡처(편집 없이 그대로). AI 보고서 관련이면 보고서 예시와 프롬프트도.
+     이미지는 이 편집 화면에 끌어다 놓는다. 방법은 AGENTS.md 「PR 실행 결과 캡처」. 해당 없으면 지운다 -->
 
 ## 쿼리 실행 계획
 <!-- 쿼리를 추가·변경했으면 EXPLAIN (ANALYZE, BUFFERS) 결과와 한 줄 해석 (AGENTS.md 「쿼리 실행 계획」 참고). 없으면 "해당 없음" -->
@@ -21,5 +22,6 @@ Closes #
 - [ ] `make lint`, `make test` 통과
 - [ ] 새 API에 테스트를 추가했다
 - [ ] 쿼리를 추가·변경했으면 EXPLAIN ANALYZE 결과를 붙였다
+- [ ] API·AI 결과물이 있으면 Swagger 실행 화면과 산출물 캡처를 붙였다
 - [ ] 상태 변경은 `change_status()`, 타임라인은 `add_event()`로만 했다
 - [ ] 의존성·환경변수를 바꿨으면 `uv.lock`·`.env.example`도 반영했다
