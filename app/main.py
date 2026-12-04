@@ -16,6 +16,7 @@ from app.db.session import SessionLocal
 from app.files.router import router as files_router
 from app.files.storage import get_storage
 from app.health.router import router as health_router
+from app.master.router import router as master_router
 from app.reports.router import router as reports_router
 
 logging.basicConfig(level=logging.INFO)
@@ -69,6 +70,7 @@ app.add_middleware(
 
 api_router = APIRouter(prefix=settings.API_V1_PREFIX)
 api_router.include_router(health_router)
+api_router.include_router(master_router)
 api_router.include_router(reports_router)
 api_router.include_router(files_router)
 api_router.include_router(ai_reports_router)
