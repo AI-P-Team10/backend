@@ -7,7 +7,7 @@
 
 import base64
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Protocol, TypeVar
 
 import anyio
@@ -17,7 +17,12 @@ from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
 from pydantic import BaseModel, ValidationError
 
-from app.ai_reports.prompt import PHOTO_SYSTEM_PROMPT, SYSTEM_PROMPT, build_user_prompt
+from app.ai_reports.prompt import (
+    PHOTO_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+    build_photo_prompt,
+    build_user_prompt,
+)
 from app.ai_reports.schemas import AiReportContent, AiReportDraft, PhotoDescription
 from app.core.config import settings
 
@@ -31,11 +36,21 @@ class GenerationError(Exception):
 
 
 @dataclass
+class AdditionalInfo:
+    """추가 정보 요청 한 건과 작업자 답변."""
+
+    request: str  # 관리자 요청 메시지
+    response: str | None  # 작업자 답변 설명 (사진만 보냈으면 None)
+    photo_count: int  # 답변에 붙인 사진 수
+
+
+@dataclass
 class ReportInput:
-    images: list[bytes]  # 원본 사진 바이트 (전처리 전)
+    images: list[bytes]  # 사진 바이트 (전처리 전). 원본 사진 다음에 추가 제출 사진
     location: str
     equipment: str | None
     description: str
+    additional: list[AdditionalInfo] = field(default_factory=list)  # 추가 제출 (오래된 순)
 
 
 class ReportGenerator(Protocol):
@@ -83,7 +98,7 @@ class OllamaReportGenerator:
             PhotoDescription,
             [
                 {"role": "system", "content": PHOTO_SYSTEM_PROMPT},
-                {"role": "user", "content": "사진을 묘사하라.", "images": images},
+                {"role": "user", "content": build_photo_prompt(len(images)), "images": images},
             ],
         )
         # ② 글만. 사진 근거는 ①의 묘사만 쓴다
@@ -98,6 +113,7 @@ class OllamaReportGenerator:
                         location=data.location,
                         equipment=data.equipment,
                         description=data.description,
+                        additional=data.additional,
                     ),
                 },
             ],

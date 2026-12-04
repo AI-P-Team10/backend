@@ -2,8 +2,9 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from app.ai_reports.generator import AdditionalInfo
 from app.ai_reports.models import AiReport
-from app.ai_reports.prompt import SYSTEM_PROMPT, build_user_prompt
+from app.ai_reports.prompt import SYSTEM_PROMPT, build_photo_prompt, build_user_prompt
 from app.ai_reports.schemas import AccidentType, AiReportContent, AiReportDraft, Level, risk_level
 from app.db.seed import seed
 
@@ -86,6 +87,42 @@ def test_user_prompt_contains_report_info():
     assert "confirmed" in SYSTEM_PROMPT and "inferred" in SYSTEM_PROMPT
 
 
+def test_user_prompt_without_additional_has_no_section():
+    prompt = build_user_prompt(
+        photo_summary="바닥에 액체가 있음",
+        location="A동",
+        equipment=None,
+        description="액체가 고임",
+    )
+
+    assert "[추가 제출]" not in prompt
+
+
+def test_user_prompt_contains_additional_info():
+    prompt = build_user_prompt(
+        photo_summary="바닥에 액체가 있음",
+        location="A동",
+        equipment="펌프 P-02",
+        description="액체가 고임",
+        additional=[
+            AdditionalInfo(
+                request="배관 전체 사진을 추가해주세요.", response="추가했어요.", photo_count=1
+            ),
+            AdditionalInfo(request="냄새가 나나요?", response=None, photo_count=0),
+        ],
+    )
+
+    assert (
+        "[추가 제출]\n"
+        "1. 관리자 요청: 배관 전체 사진을 추가해주세요.\n"
+        "   작업자 답변: 추가했어요. (사진 1장 추가)\n"
+        "2. 관리자 요청: 냄새가 나나요?\n"
+        "   작업자 답변: 설명 없음\n"
+    ) in prompt
+    assert prompt.index("[제보 정보]") < prompt.index("[추가 제출]")
+    assert "[추가 제출]" in SYSTEM_PROMPT
+
+
 async def test_seed_ai_reports_match_format(db):
     await seed(db)
 
@@ -94,3 +131,8 @@ async def test_seed_ai_reports_match_format(db):
     assert reports
     for report in reports:
         AiReportContent.model_validate(report.content)
+
+
+def test_photo_prompt_counts_images():
+    assert build_photo_prompt(1) == "사진을 묘사하라."
+    assert build_photo_prompt(2) == "사진 2장을 모두 묘사하라."
