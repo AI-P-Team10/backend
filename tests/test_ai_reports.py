@@ -342,6 +342,8 @@ async def versions(client, code: str) -> list[tuple[int, str]]:
 async def test_regenerate_after_failure(client, db, generator, seeded):
     generator.error = "VLM 응답 시간 초과 (180초)"
     code = await submit(client)
+    failed = (await client.get(f"/api/v1/reports/{code}", headers=MANAGER)).json()
+    assert (failed["ai_status"], failed["ai_error"]) == ("failed", "VLM 응답 시간 초과 (180초)")
     generator.error = None
 
     res = await regenerate(client, code)
@@ -350,7 +352,8 @@ async def test_regenerate_after_failure(client, db, generator, seeded):
     assert res.json() == {"ai_status": "pending"}
     report = await db.scalar(select(Report).where(Report.code == code))
     assert report.ai_status == AiStatus.SUCCEEDED
-    assert report.ai_error is None
+    detail = (await client.get(f"/api/v1/reports/{code}", headers=MANAGER)).json()
+    assert (detail["ai_status"], detail["ai_error"]) == ("succeeded", None)  # 실패 이유는 비워진다
     assert await versions(client, code) == [(1, "ai")]
 
 

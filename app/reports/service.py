@@ -82,6 +82,7 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
         title=report.title,
         status=report.status,
         ai_status=report.ai_status,
+        ai_error=report.ai_error,
         awaiting_info=report.awaiting_info,
         location=report.location_text,
         equipment=report.equipment_text,
