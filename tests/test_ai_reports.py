@@ -422,3 +422,31 @@ async def test_regenerate_permissions(client, db, seeded):
     assert anonymous.status_code == 401
     r2 = await db.scalar(select(Report).where(Report.code == "R-002"))
     assert r2.ai_status == AiStatus.SUCCEEDED  # 바뀌지 않음
+
+
+async def test_regenerate_includes_additional_info(client, db, generator, storage):
+    """R-001 은 추가 정보 요청에 작업자가 사진 1장과 설명으로 답했다. 다시 생성하면 함께 보낸다."""
+    await seed(db, storage)
+
+    res = await regenerate(client, "R-001")
+
+    assert res.status_code == 202
+    data = generator.calls[-1]
+    assert data.description == "배관 연결부 아래에 액체가 고여요."
+    assert len(data.images) == 2  # 원본 1장 + 추가 사진 1장
+    assert data.images[0] == await storage.read("seed/report-1.jpg")
+    assert data.images[1] == await storage.read("seed/report-1-additional.jpg")
+    assert [(a.request, a.response, a.photo_count) for a in data.additional] == [
+        (
+            "배관 전체와 펌프 번호가 보이도록 촬영한 사진을 추가해주세요.",
+            "배관과 설비 번호가 함께 보이는 사진을 추가했어요.",
+            1,
+        )
+    ]
+
+
+async def test_first_generation_has_no_additional_info(client, generator, seeded):
+    await submit(client)
+
+    assert generator.calls[-1].additional == []
+    assert len(generator.calls[-1].images) == 1

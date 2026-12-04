@@ -4,14 +4,23 @@
 1단계 (사진만)   PHOTO_SYSTEM_PROMPT + 사진        → PhotoDescription {photo_summary}
                  작업자 설명을 보여주지 않는다. 설명 내용을 사진에서 본 것처럼 쓰는 것을 막기 위함
                  (한 번에 보내면 8B 모델이 설명 속 현상을 사진 묘사에 섞는 것을 테스트에서 확인함)
-2단계 (글만)     SYSTEM_PROMPT + build_user_prompt(사진 묘사 + 제보 정보) → AiReportDraft
+2단계 (글만)     SYSTEM_PROMPT + build_user_prompt(사진 묘사 + 제보 정보 + 추가 제출) → AiReportDraft
                  사진은 다시 보내지 않는다. 사진 근거는 1단계 묘사만 쓴다.
+
+추가 제출(관리자 추가 정보 요청 → 작업자 답변)이 있으면 다시 생성할 때 함께 넣는다.
+추가 사진은 1단계에 원본 사진 뒤에 붙여 보내고, 답변 설명은 2단계 [추가 제출]에 넣는다.
 
 각 단계는 format 에 JSON 스키마를 넘겨 응답 형태를 강제한다.
 프롬프트를 고치면 PROMPT_VERSION 을 올린다.
 """
 
-PROMPT_VERSION = "2026-12-02.4"
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.ai_reports.generator import AdditionalInfo
+
+PROMPT_VERSION = "2026-12-04.1"
 
 PHOTO_SYSTEM_PROMPT = """\
 너는 제조 현장 사진을 객관적으로 묘사하는 보조자다.
@@ -29,6 +38,8 @@ SYSTEM_PROMPT = """\
 [근거]
 - [사진 묘사]: 사진만 보고 작성한 묘사. 사진 근거(source=photo)는 오직 여기에 있는 내용만 쓴다.
 - [제보 정보]: 작업자가 입력한 위치·설비·설명. 설명 내용은 source=description 이다.
+- [추가 제출]: 관리자가 추가 정보를 요청하고 작업자가 답한 내용 (있을 때만). 답변 내용도 source=description 이다. 추가로 보낸 사진은 [사진 묘사]에 함께 반영돼 있다.
+  처음 설명과 추가 답변이 다르면 추가 답변을 더 최신 정보로 보고, 차이를 limitations 에 쓴다.
 
 [작성 원칙]
 1. photo_matches: 작업자가 설명한 상황이 [사진 묘사]에 나타나면 true, 아니면 false.
@@ -63,15 +74,31 @@ SYSTEM_PROMPT = """\
 
 
 def build_user_prompt(
-    *, photo_summary: str, location: str, equipment: str | None, description: str
+    *,
+    photo_summary: str,
+    location: str,
+    equipment: str | None,
+    description: str,
+    additional: Sequence["AdditionalInfo"] = (),
 ) -> str:
-    """2단계 사용자 메시지. 사진은 보내지 않고 1단계 묘사를 넣는다."""
-    return (
+    """2단계 사용자 메시지. 사진은 보내지 않고 1단계 묘사를 넣는다.
+    추가 제출이 없으면 [추가 제출] 구역을 넣지 않는다."""
+    parts = [
         "[사진 묘사]\n"
         f"{photo_summary}\n\n"
         "[제보 정보]\n"
         f"- 위치: {location}\n"
         f"- 설비: {equipment or '미입력'}\n"
         f"- 작업자 설명: {description}\n\n"
-        "위 근거로 보고서 초안을 작성하라."
-    )
+    ]
+    if additional:
+        parts.append("[추가 제출]\n")
+        for n, info in enumerate(additional, start=1):
+            photos = f" (사진 {info.photo_count}장 추가)" if info.photo_count else ""
+            parts.append(
+                f"{n}. 관리자 요청: {info.request}\n"
+                f"   작업자 답변: {info.response or '설명 없음'}{photos}\n"
+            )
+        parts.append("\n")
+    parts.append("위 근거로 보고서 초안을 작성하라.")
+    return "".join(parts)

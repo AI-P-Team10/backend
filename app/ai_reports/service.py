@@ -3,6 +3,7 @@
 생성 흐름
   POST /reports 응답 → BackgroundTasks 로 generate_ai_report(report_id) 실행
     1. 입력 읽기     제보 위치·설비·설명 + 원본 사진 (세션을 짧게 쓰고 닫는다)
+                    추가 제출(요청·답변·추가 사진)이 있으면 함께 (다시 생성할 때)
     2. VLM 호출      약 45초. 이 동안 DB 연결을 붙잡지 않는다
     3. 결과 저장     성공: ai_reports 새 버전, 제보 제목 갱신, succeeded, AI_REPORT_GENERATED
                     실패: failed, ai_error, AI_REPORT_FAILED
@@ -27,7 +28,12 @@ import logging
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai_reports.generator import GenerationError, ReportGenerator, ReportInput
+from app.ai_reports.generator import (
+    AdditionalInfo,
+    GenerationError,
+    ReportGenerator,
+    ReportInput,
+)
 from app.ai_reports.models import AiReport, AiReportSource
 from app.ai_reports.schemas import (
     AiReportContent,
@@ -41,6 +47,7 @@ from app.core.schemas import UserRef
 from app.files.models import File, FileKind
 from app.files.service import file_url, get_report_cover_photo
 from app.files.storage import Storage
+from app.info_requests.models import InfoRequest, InfoResponse
 from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import PhotoRef
 from app.reports.service import get_viewable_report
@@ -108,10 +115,16 @@ async def generate_ai_report(
             await _mark_failed(report_id, session_factory, "AI 보고서를 저장하지 못했습니다.")
 
 
+# VLM 에 한 번에 보내는 사진 수 상한 (메모리).
+# 원본 사진(최대 5장)을 먼저, 남는 만큼 추가 사진을 넣는다
+MAX_IMAGES = 8
+
+
 async def _read_input(
     report_id: int, session_factory: async_sessionmaker[AsyncSession]
 ) -> tuple[ReportInput | None, list[str]]:
-    """1. 입력 읽기. 세션을 짧게 쓰고 닫는다 (VLM 호출 동안 DB 연결을 붙잡지 않음)."""
+    """1. 입력 읽기. 세션을 짧게 쓰고 닫는다 (VLM 호출 동안 DB 연결을 붙잡지 않음).
+    추가 제출(관리자 요청 → 작업자 답변)이 있으면 답변 설명과 추가 사진도 넣는다."""
     async with session_factory() as db:
         report = await db.get(Report, report_id)
         if report is None or report.ai_status != AiStatus.PENDING:
@@ -123,13 +136,43 @@ async def _read_input(
                 .order_by(File.sort_order, File.id)
             )
         ).all()
+        responses = (
+            await db.execute(
+                select(InfoResponse, InfoRequest.message)
+                .join(InfoRequest, InfoRequest.id == InfoResponse.request_id)
+                .where(InfoResponse.report_id == report_id)
+                .order_by(InfoResponse.created_at, InfoResponse.id)
+            )
+        ).all()
+        extra_photos = (
+            (
+                await db.scalars(
+                    select(File)
+                    .where(File.info_response_id.in_([r.id for r, _ in responses]))
+                    .order_by(File.info_response_id, File.sort_order, File.id)
+                )
+            ).all()
+            if responses
+            else []
+        )
+
+        additional = [
+            AdditionalInfo(
+                request=message,
+                response=response.description,
+                photo_count=sum(1 for f in extra_photos if f.info_response_id == response.id),
+            )
+            for response, message in responses
+        ]
+        paths = [p.path for p in photos] + [f.path for f in extra_photos]
         data = ReportInput(
             images=[],
             location=report.location_text,
             equipment=report.equipment_text,
             description=report.description,
+            additional=additional,
         )
-        return data, [p.path for p in photos]
+        return data, paths[:MAX_IMAGES]
 
 
 async def _save_result(
