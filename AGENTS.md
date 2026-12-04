@@ -172,6 +172,7 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
 - `app/db/seed.py`: Figma 예시 기준. 실행하면 전체 데이터를 지우고 다시 넣는다.
 - 임시 인증용 사용자 ID: `1`=김현장(worker), `2`=김관리(manager), `3`=이작업(worker)
 - 제보 R-001(검토 중, AI v2, 추가 정보 답변), R-002(검토 중), R-003(미확인), R-004(완료, 조치 기록)
+- 사진은 `app/db/seed_photos/`(Pexels 무료 사진, 출처는 그 폴더 README)에 있고, `make seed`가 저장소 `uploads/seed/`에 복사한다. 테스트에서 사진 파일까지 필요하면 `seed(db, storage)`로 부른다.
 - 테이블이나 예시 데이터가 바뀌면 시드도 같이 고친다.
 
 ### 담당 영역
