@@ -16,7 +16,7 @@
 | 사진 업로드 | JPEG·PNG·WebP·HEIC (HEIC는 JPEG로 변환), 만료 시간이 있는 서명 URL로 조회 | ✅ |
 | 제보 | 제출, 목록(검색·상태·기간 필터, 페이지), 상세, 진행 타임라인 | ✅ |
 | AI 보고서 생성 | 제보 제출 후 백그라운드에서 Ollama VLM으로 초안 생성 | ✅ |
-| AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ⬜ |
+| AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ✅ |
 | 제보 확인 | 관리자가 확인하면 검토 중으로 바뀜 | ✅ |
 | 추가 정보 요청 | 관리자 요청 → 작업자 답변 | ⬜ |
 | 로그인, 사용자, 위치·설비, 대시보드, 조치 기록 | | ⬜ |
@@ -110,6 +110,7 @@ uv run fastapi dev app/main.py
 | GET | `/reports/{id}/ai-reports` | AI 보고서 버전 목록 (관리자, 오래된 순) |
 | GET | `/reports/{id}/ai-reports/{version}` | AI 보고서 특정 버전 본문 (제보 상세와 같은 권한) |
 | POST | `/reports/{id}/ai-reports/{version}/revisions` | AI 보고서 수정 저장, 새 버전 생성 (관리자) |
+| POST | `/reports/{id}/ai-reports/regenerate` | AI 보고서 다시 생성, 202 후 백그라운드 생성 (관리자) |
 | GET | `/health`, `/health/db`, `/health/ai` | 상태 확인 |
 
 공통 형식

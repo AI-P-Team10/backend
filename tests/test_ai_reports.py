@@ -324,3 +324,98 @@ async def test_revision_permissions(client, db, seeded):
     assert other.status_code == 403
     assert other.json()["error"]["message"] == "다른 사업장의 제보입니다."
     assert anonymous.status_code == 401
+
+
+# ── POST /reports/{id}/ai-reports/regenerate ───────────────
+# 테스트 클라이언트는 백그라운드 작업까지 끝난 뒤 응답을 돌려준다
+
+
+async def regenerate(client, code: str, headers=MANAGER):
+    return await client.post(f"/api/v1/reports/{code}/ai-reports/regenerate", headers=headers)
+
+
+async def versions(client, code: str) -> list[tuple[int, str]]:
+    res = await client.get(f"/api/v1/reports/{code}/ai-reports", headers=MANAGER)
+    return [(i["version"], i["source"]) for i in res.json()["items"]]
+
+
+async def test_regenerate_after_failure(client, db, generator, seeded):
+    generator.error = "VLM 응답 시간 초과 (180초)"
+    code = await submit(client)
+    generator.error = None
+
+    res = await regenerate(client, code)
+
+    assert res.status_code == 202
+    assert res.json() == {"ai_status": "pending"}
+    report = await db.scalar(select(Report).where(Report.code == code))
+    assert report.ai_status == AiStatus.SUCCEEDED
+    assert report.ai_error is None
+    assert await versions(client, code) == [(1, "ai")]
+
+
+async def test_regenerate_adds_new_version(client, generator, seeded):
+    code = await submit(client)
+    v1 = (await client.get(f"/api/v1/reports/{code}/ai-reports/1", headers=MANAGER)).json()
+
+    res = await regenerate(client, code)
+
+    assert res.status_code == 202
+    assert await versions(client, code) == [(1, "ai"), (2, "ai")]
+    v2 = (await client.get(f"/api/v1/reports/{code}/ai-reports/2", headers=MANAGER)).json()
+    assert v2["model"] == generator.model_name
+    assert v2["based_on_version"] is None
+    # 기존 버전은 그대로
+    again = (await client.get(f"/api/v1/reports/{code}/ai-reports/1", headers=MANAGER)).json()
+    assert again == v1 | {"photo": again["photo"]}  # 사진 주소 서명만 다를 수 있음
+
+    timeline = (await client.get(f"/api/v1/reports/{code}/timeline", headers=MANAGER)).json()
+    titles = [(e["type"], e["title"]) for e in timeline["items"]]
+    assert titles[-2:] == [
+        ("AI_REPORT_GENERATED", "AI 보고서 초안 생성"),
+        ("AI_REPORT_GENERATED", "AI 보고서 다시 생성"),
+    ]
+    assert timeline["items"][-1]["ref"]["version"] == 2
+
+
+async def test_regenerate_fails_again(client, db, generator, seeded):
+    code = await submit(client)
+    generator.error = "VLM 응답 시간 초과 (180초)"
+
+    res = await regenerate(client, code)
+
+    assert res.status_code == 202
+    report = await db.scalar(select(Report).where(Report.code == code))
+    assert report.ai_status == AiStatus.FAILED
+    assert report.ai_error == "VLM 응답 시간 초과 (180초)"
+    assert await versions(client, code) == [(1, "ai")]  # 이전 보고서는 남아 있다
+
+
+async def test_regenerate_invalid_state(client, db, seeded):
+    r3 = await db.scalar(select(Report).where(Report.code == "R-003"))
+    r3.ai_status = AiStatus.PENDING
+    await db.flush()
+
+    done = await regenerate(client, "R-004")
+    pending = await regenerate(client, "R-003")
+
+    assert done.status_code == 409
+    assert "완료된 제보" in done.json()["error"]["message"]
+    assert pending.status_code == 409
+    assert pending.json()["error"]["message"] == "AI 보고서를 이미 생성하는 중입니다."
+
+
+async def test_regenerate_permissions(client, db, seeded):
+    other_manager = await other_site_manager(db)
+
+    worker = await regenerate(client, "R-002", WORKER)
+    other = await regenerate(client, "R-002", other_manager)
+    missing = await regenerate(client, "R-999")
+    anonymous = await client.post("/api/v1/reports/R-002/ai-reports/regenerate")
+
+    assert worker.status_code == 403
+    assert other.status_code == 403
+    assert missing.status_code == 404
+    assert anonymous.status_code == 401
+    r2 = await db.scalar(select(Report).where(Report.code == "R-002"))
+    assert r2.ai_status == AiStatus.SUCCEEDED  # 바뀌지 않음

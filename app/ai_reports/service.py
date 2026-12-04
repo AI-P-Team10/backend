@@ -15,6 +15,7 @@ VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성�
   GET  /reports/{id}/ai-reports                       버전 목록 (관리자)
   GET  /reports/{id}/ai-reports/{version}             특정 버전 본문 (제보를 볼 수 있는 사람)
   POST /reports/{id}/ai-reports/{version}/revisions   관리자 수정 → 새 버전 (관리자)
+  POST /reports/{id}/ai-reports/regenerate            다시 생성 → pending 후 위 생성 흐름 (관리자)
 
 버전 번호는 항상 제보 행을 FOR UPDATE 로 잠근 뒤 _next_version() 으로 정한다
 (AI 생성과 관리자 수정이 동시에 저장돼도 번호가 겹치지 않게).
@@ -160,6 +161,8 @@ async def _save_result(
                 db,
                 report_id=report_id,
                 type=EventType.AI_REPORT_GENERATED,
+                # 첫 생성이 아니면 관리자가 다시 생성한 것이다
+                title="AI 보고서 다시 생성" if version > 1 else None,
                 ref_kind="ai_report",
                 ref_id=version,
             )
@@ -317,3 +320,23 @@ async def create_revision(
         created_by=UserRef.model_validate(user),
         created_at=ai_report.created_at,
     )
+
+
+async def start_regeneration(db: AsyncSession, code: str, user: User) -> Report:
+    """다시 생성 시작 (A04). ai_status 를 pending 으로 바꾸고 commit 한다.
+    실제 생성은 router 가 백그라운드로 generate_ai_report 를 부른다 (제보 제출과 같은 흐름).
+    기존 버전은 그대로 두고, 성공하면 다음 번호의 AI 버전이 생긴다.
+    이미 생성 중이거나 완료된 제보면 409."""
+    report = await get_viewable_report(db, code, user)
+    # 두 관리자가 동시에 눌러도 한 번만 시작되도록 잠그고 최신 상태를 다시 읽는다
+    report = await db.get(Report, report.id, with_for_update=True, populate_existing=True)
+    if report.ai_status == AiStatus.PENDING:
+        raise AppError(ErrorCode.INVALID_STATE, "AI 보고서를 이미 생성하는 중입니다.")
+    if report.status == ReportStatus.DONE:
+        raise AppError(
+            ErrorCode.INVALID_STATE, "조치가 완료된 제보는 보고서를 다시 생성할 수 없습니다."
+        )
+    report.ai_status = AiStatus.PENDING
+    report.ai_error = None
+    await db.commit()
+    return report

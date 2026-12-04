@@ -1,14 +1,17 @@
-from fastapi import APIRouter, status
+from fastapi import APIRouter, BackgroundTasks, status
 
 from app.ai_reports import service
+from app.ai_reports.generator import ReportGeneratorDep
 from app.ai_reports.schemas import (
     AiReportDetailResponse,
+    AiReportRegenerateResponse,
     AiReportRevisionCreate,
     AiReportVersionItem,
     AiReportVersionList,
 )
 from app.auth.dependencies import CurrentUser, ManagerUser
-from app.db.session import DbSession
+from app.db.session import DbSession, SessionFactory
+from app.files.storage import StorageDep
 
 # 경로는 제보 아래에 있지만 AI 보고서 도메인이라 라우터를 따로 둔다
 router = APIRouter(prefix="/reports/{report_id}/ai-reports", tags=["ai-reports"])
@@ -46,3 +49,30 @@ async def create_revision(
     제보 제목이 수정본 제목으로 바뀌고 타임라인에 「보고서 수정」이 남는다.
     완료된 제보이거나 AI 보고서를 다시 생성하는 중이면 409."""
     return await service.create_revision(db, report_id, version, data, user)
+
+
+@router.post("/regenerate", status_code=status.HTTP_202_ACCEPTED, summary="AI 보고서 다시 생성")
+async def regenerate_ai_report(
+    report_id: str,
+    user: ManagerUser,
+    db: DbSession,
+    background: BackgroundTasks,
+    session_factory: SessionFactory,
+    generator: ReportGeneratorDep,
+    storage: StorageDep,
+) -> AiReportRegenerateResponse:
+    """관리자만, 같은 사업장 제보. A04 「AI 보고서 다시 생성」.
+    `ai_status`를 `pending`으로 바꾸고 바로 202를 돌려준 뒤, 백그라운드에서 제출 때와 같은 방식으로
+    생성한다 (약 30~45초). 결과는 제보 상세의 `ai_status`(succeeded / failed)로 확인한다.
+    기존 버전은 그대로 두고, 성공하면 다음 번호의 AI 버전이 생긴다
+    (타임라인 「AI 보고서 다시 생성」).
+    생성이 실패했던 제보도 다시 생성할 수 있다. 이미 생성 중이거나 완료된 제보면 409."""
+    report = await service.start_regeneration(db, report_id, user)
+    background.add_task(
+        service.generate_ai_report,
+        report.id,
+        session_factory=session_factory,
+        generator=generator,
+        storage=storage,
+    )
+    return AiReportRegenerateResponse(ai_status=report.ai_status)
