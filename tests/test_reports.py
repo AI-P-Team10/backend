@@ -21,6 +21,7 @@ async def test_get_report_detail(client, seeded):
     assert body["id"] == "R-001"
     assert body["status"] == "reviewing"
     assert body["ai_status"] == "succeeded"
+    assert body["ai_error"] is None
     assert body["location"] == "A동 / 생산 1구역"
     assert body["equipment"] == "펌프 P-02"
     assert body["reporter"] == {"id": 1, "name": "김현장"}
