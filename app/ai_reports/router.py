@@ -1,7 +1,12 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, status
 
 from app.ai_reports import service
-from app.ai_reports.schemas import AiReportDetailResponse, AiReportVersionList
+from app.ai_reports.schemas import (
+    AiReportDetailResponse,
+    AiReportRevisionCreate,
+    AiReportVersionItem,
+    AiReportVersionList,
+)
 from app.auth.dependencies import CurrentUser, ManagerUser
 from app.db.session import DbSession
 
@@ -26,3 +31,18 @@ async def get_ai_report(
     `content`는 「현장 유해·위험요인 보고서」 양식이고 `risk.level`은 서버가 계산한 값이다.
     `content.photo_matches`가 false 면 사진과 설명이 다를 수 있다는 경고를 보여준다."""
     return await service.get_version(db, report_id, version, user)
+
+
+@router.post(
+    "/{version}/revisions", status_code=status.HTTP_201_CREATED, summary="AI 보고서 수정 저장"
+)
+async def create_revision(
+    report_id: str, version: int, data: AiReportRevisionCreate, user: ManagerUser, db: DbSession
+) -> AiReportVersionItem:
+    """관리자만, 같은 사업장 제보. A04 「보고서 수정」 저장.
+    `{version}`(고친 기준 버전)은 그대로 두고 새 버전(`manager_edit`)을 만든다.
+    `content`는 GET 으로 받은 본문 전체를 고쳐서 보낸다.
+    `risk.level`은 보내도 무시하고 서버가 계산한다.
+    제보 제목이 수정본 제목으로 바뀌고 타임라인에 「보고서 수정」이 남는다.
+    완료된 제보이거나 AI 보고서를 다시 생성하는 중이면 409."""
+    return await service.create_revision(db, report_id, version, data, user)
