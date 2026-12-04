@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, computed_field
 
 from app.ai_reports.models import AiReportSource
 from app.core.schemas import KSTDatetime, Schema, UserRef
+from app.reports.models import AiStatus
 from app.reports.schemas import PhotoRef
 
 
@@ -179,6 +180,12 @@ class AiReportRevisionCreate(Schema):
     서버가 가능성 × 중대성으로 다시 계산한다."""
 
     content: AiReportContent
+
+
+class AiReportRegenerateResponse(Schema):
+    """POST /reports/{id}/ai-reports/regenerate — 202. 결과는 제보 상세의 ai_status 로 확인한다."""
+
+    ai_status: AiStatus  # 항상 pending
 
 
 class AiReportDetailResponse(AiReportVersionItem):
