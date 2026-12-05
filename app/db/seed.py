@@ -3,6 +3,8 @@
 
 실행: make seed  (또는 uv run python -m app.db.seed)
 기존 데이터를 모두 지우고(TRUNCATE) 다시 넣는다. 운영 DB 에서 절대 실행하지 말 것.
+seed() 는 테스트가 쓰는 고정 데이터(R-001~R-004)이고, 실행하면 seed_demo() 로
+프론트 연동용 최근 7일 제보 16건(R-005~R-020)을 더 넣는다.
 
 임시 인증용 사용자 ID: 1 = 김현장(worker), 2 = 김관리(manager), 3 = 이작업(worker)
 시드는 과거 시각을 그대로 넣어야 해서 change_status()/add_event() 대신 값을 직접 넣는다.
@@ -399,10 +401,14 @@ async def seed(db: AsyncSession, storage: Storage | None = None) -> None:
 
 
 async def main() -> None:
+    from app.db.seed_demo import DEMOS, seed_demo  # seed_demo 가 이 모듈을 import 한다
+
     async with SessionLocal() as db:
         await seed(db, get_storage())
+        await seed_demo(db)
     await engine.dispose()
-    print("시드 완료: 사용자 3명(1=김현장, 2=김관리, 3=이작업), 제보 R-001~R-004")
+    last = 4 + len(DEMOS)
+    print(f"시드 완료: 사용자 3명(1=김현장, 2=김관리, 3=이작업), 제보 R-001~R-{last:03d}")
 
 
 if __name__ == "__main__":
