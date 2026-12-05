@@ -18,7 +18,7 @@
 | AI 보고서 생성 | 제보 제출 후 백그라운드에서 Ollama VLM으로 초안 생성 | ✅ |
 | AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ✅ |
 | 제보 확인 | 관리자가 확인하면 검토 중으로 바뀜 | ✅ |
-| 추가 정보 요청 | 관리자 요청 → 작업자 답변 | ⬜ |
+| 추가 정보 요청 | 관리자 요청 → 작업자 답변 (사진·설명), 다시 생성할 때 AI 입력에 포함 | ✅ |
 | 로그인, 사용자, 위치·설비, 대시보드, 조치 기록 | | ⬜ |
 
 ## 기술 스택
@@ -112,6 +112,10 @@ uv run fastapi dev app/main.py
 | GET | `/reports/{id}/ai-reports/{version}` | AI 보고서 특정 버전 본문 (제보 상세와 같은 권한) |
 | POST | `/reports/{id}/ai-reports/{version}/revisions` | AI 보고서 수정 저장, 새 버전 생성 (관리자) |
 | POST | `/reports/{id}/ai-reports/regenerate` | AI 보고서 다시 생성, 202 후 백그라운드 생성 (관리자) |
+| POST | `/reports/{id}/info-requests` | 추가 정보 요청 보내기 (관리자, 받는 사람은 제보자) |
+| GET | `/info-requests/{id}` | 추가 정보 요청 보기 |
+| POST | `/info-requests/{id}/responses` | 추가 정보 보내기 (요청받은 작업자, 사진 0~5장 + 설명) |
+| GET | `/info-responses/{id}` | 추가 제출 내용 (추가 사진 포함) |
 | GET | `/health`, `/health/db`, `/health/ai` | 상태 확인 |
 
 공통 형식

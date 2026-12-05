@@ -189,6 +189,16 @@ async def get_report_original_photos(db: AsyncSession, report_id: int) -> list[F
     return list(rows)
 
 
+async def get_info_response_photos(db: AsyncSession, info_response_id: int) -> list[File]:
+    """추가 제출 사진 전체, 보낸 순서대로 (추가 제출 내용)."""
+    rows = await db.scalars(
+        select(File)
+        .where(File.info_response_id == info_response_id)
+        .order_by(File.sort_order, File.id)
+    )
+    return list(rows)
+
+
 async def get_signed_file(
     db: AsyncSession, storage: Storage, file_id: int, exp: int, sig: str
 ) -> tuple[File, bytes]:
