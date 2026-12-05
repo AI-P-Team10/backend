@@ -10,6 +10,7 @@ from app.db.base import Base, created_at_column, str_enum
 class InfoRequestStatus(StrEnum):
     OPEN = "open"
     ANSWERED = "answered"
+    CLOSED = "closed"  # 답변 없이 닫힘 (조치 완료)
 
 
 class InfoRequest(Base):

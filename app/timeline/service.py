@@ -8,6 +8,18 @@ from app.timeline.models import EventType, TimelineEvent
 from app.timeline.schemas import TimelineItem, TimelineRef, TimelineResponse
 from app.users.models import User
 
+# 컬럼 길이 (models.TimelineEvent). 넘는 글은 잘라서 저장한다
+_TITLE_MAX = TimelineEvent.__table__.c.title.type.length
+_DETAIL_MAX = TimelineEvent.__table__.c.detail.type.length
+
+
+def _clip(text: str | None, limit: int) -> str | None:
+    """limit 를 넘으면 끝을 '…' 로 바꿔 limit 글자에 맞춘다."""
+    if text is None or len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
 # 화면 기본 문구 (API 명세서 '타임라인 이벤트' 표)
 DEFAULT_TITLES: dict[EventType, str] = {
     EventType.SUBMITTED: "작업자 제보 보고서 제출",
@@ -35,6 +47,8 @@ async def add_event(
 ) -> TimelineEvent:
     """타임라인 이벤트를 추가한다. commit 은 호출한 쪽에서 한다.
 
+    title·detail 이 컬럼 길이(200·500자)를 넘으면 잘라서 저장한다.
+    전체 글은 ref 로 연 화면에서 본다.
     ref_kind/ref_id 는 화면에서 모달을 열 때 쓴다.
     예) ref_kind="ai_report", ref_id=<버전>, ref_kind="info_request", ref_id=<요청 id>
     """
@@ -42,8 +56,8 @@ async def add_event(
         report_id=report_id,
         type=type,
         actor_id=actor_id,
-        title=title or DEFAULT_TITLES[type],
-        detail=detail,
+        title=_clip(title or DEFAULT_TITLES[type], _TITLE_MAX),
+        detail=_clip(detail, _DETAIL_MAX),
         ref_kind=ref_kind,
         ref_id=ref_id,
     )
