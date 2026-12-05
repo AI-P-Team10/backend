@@ -147,7 +147,9 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
   - 확인 시각(`acknowledged_at`)과 완료 시각(`completed_at`)은 이 함수가 기록한다.
 - 타임라인은 **반드시 `add_event(db, report_id=..., type=EventType.X, ...)`로만** 남긴다 (`app/timeline/service.py`).
   - `change_status()`는 이벤트를 남기지 않으므로, 상황에 맞는 이벤트(ACKNOWLEDGED, COMPLETED 등)를 직접 기록한다.
-- 두 함수 모두 commit하지 않는다. 호출한 쪽에서 한 번에 commit한다.
+  - `title`은 200자, `detail`은 500자를 넘으면 잘라서(끝에 `…`) 저장한다. 긴 글은 ref로 여는 화면에서 보여준다.
+- 조치 완료(done)로 바꿀 때는 `app.info_requests.service.close_open_requests(db, report)`도 호출한다. 답변 안 된 추가 정보 요청을 `closed`로 닫고 `awaiting_info`를 false로 바꾼다.
+- 세 함수 모두 commit하지 않는다. 호출한 쪽에서 한 번에 commit한다.
 
 ### 파일(사진)
 - 사진은 먼저 `POST /files`로 올리고, 다른 API는 `file_ids`만 받아 `files.report_id`(또는 `info_response_id`, `action_id`)를 채운다.

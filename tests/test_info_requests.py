@@ -1,6 +1,10 @@
 import pytest
+from sqlalchemy import select
 
 from app.db.seed import seed
+from app.info_requests.models import InfoRequest, InfoRequestStatus
+from app.info_requests.service import close_open_requests
+from app.reports.models import Report
 
 WORKER = {"X-User-Id": "1"}  # 김현장 (R-001, R-002, R-004 제보자)
 MANAGER = {"X-User-Id": "2"}  # 김관리
@@ -66,6 +70,19 @@ async def test_create_info_request(client, seeded):
         "answered_at": None,
         "response_id": None,
     }
+
+
+async def test_long_message_is_clipped_in_timeline(client, seeded):
+    # 타임라인 detail 은 500자 컬럼. 1000자 메시지도 저장되고, 전체 글은 요청 보기에서 본다
+    message = "가" * 1000
+    res = await request_info(client, message=message)
+
+    assert res.status_code == 201
+    event = await last_event(client, "R-002")
+    assert len(event["detail"]) == 500
+    assert event["detail"].endswith("…")
+    req = await client.get(f"/api/v1/info-requests/{res.json()['id']}", headers=MANAGER)
+    assert req.json()["message"] == message
 
 
 async def test_cannot_request_twice_before_answer(client, seeded):
@@ -262,3 +279,41 @@ async def test_get_info_response(client, seeded):
 async def test_get_info_response_errors(client, seeded, headers, response_id, status):
     res = await client.get(f"/api/v1/info-responses/{response_id}", headers=headers)
     assert res.status_code == status
+
+
+# ── close_open_requests (조치 완료에서 호출) ─────────────────
+
+
+async def test_close_open_requests(client, db, seeded):
+    request_id = (await request_info(client)).json()["id"]
+    report = await db.scalar(select(Report).where(Report.code == "R-002"))
+
+    closed = await close_open_requests(db, report)
+    await db.commit()
+
+    assert closed == 1
+    assert (await db.get(InfoRequest, request_id)).status == InfoRequestStatus.CLOSED
+    detail = (await client.get("/api/v1/reports/R-002", headers=WORKER)).json()
+    assert detail["awaiting_info"] is False
+    req = (await client.get(f"/api/v1/info-requests/{request_id}", headers=WORKER)).json()
+    assert req["status"] == "closed"
+    assert req["answered_at"] is None
+
+    # 닫힌 요청에는 답변할 수 없고, 새 요청은 보낼 수 있다
+    res = await client.post(
+        f"/api/v1/info-requests/{request_id}/responses",
+        headers=WORKER,
+        json={"description": "다시 찍었습니다."},
+    )
+    assert res.status_code == 409
+    assert res.json()["error"]["message"] == "닫힌 요청입니다."
+    assert (await request_info(client)).status_code == 201
+
+
+async def test_close_open_requests_keeps_answered(db, seeded):
+    # R-001 의 요청은 시드에서 이미 답변됨 → 그대로 둔다
+    report = await db.scalar(select(Report).where(Report.code == "R-001"))
+
+    assert await close_open_requests(db, report) == 0
+    assert (await db.get(InfoRequest, 1)).status == InfoRequestStatus.ANSWERED
+    assert report.awaiting_info is False

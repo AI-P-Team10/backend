@@ -79,3 +79,25 @@ async def test_add_event_default_title(db, report):
     ).all()
     assert [e.title for e in events] == ["작업자 제보 보고서 제출", "추가 사진 요청"]
     assert events[1].ref_kind == "info_request"
+
+
+async def test_add_event_clips_long_text(db, report):
+    event = await add_event(
+        db,
+        report_id=report.id,
+        type=EventType.INFO_REQUESTED,
+        title="제" * 300,
+        detail="가" * 1000,
+    )
+
+    assert len(event.title) == 200
+    assert len(event.detail) == 500
+    assert event.detail.endswith("…")
+    assert event.detail[:499] == "가" * 499
+
+
+async def test_add_event_keeps_text_at_limit(db, report):
+    event = await add_event(
+        db, report_id=report.id, type=EventType.INFO_REQUESTED, detail="가" * 500
+    )
+    assert event.detail == "가" * 500

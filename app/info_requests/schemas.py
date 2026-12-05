@@ -30,7 +30,7 @@ class InfoRequestResponse(Schema):
     id: int
     report_id: str  # 제보 코드 (R-001)
     message: str
-    status: InfoRequestStatus  # open 답변 전 / answered 답변함
+    status: InfoRequestStatus  # open 답변 전 / answered 답변함 / closed 답변 없이 닫힘(조치 완료)
     requested_by: UserRef
     created_at: KSTDatetime
     answered_at: KSTDatetime | None

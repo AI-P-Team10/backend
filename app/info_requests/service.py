@@ -9,6 +9,7 @@
   3) 관리자가 답변을 보고 AI 보고서를 다시 생성하면 추가 사진·설명이 입력에 들어간다 (ai_reports)
 
 한 제보에 답변 안 된 요청은 하나만 둔다. 그래서 답변하면 awaiting_info 를 바로 false 로 바꾼다.
+조치 완료 때는 close_open_requests() 로 답변 안 된 요청을 closed 로 닫는다.
 """
 
 from datetime import UTC, datetime
@@ -132,6 +133,8 @@ async def create_response(
     request = await db.get(InfoRequest, request.id, with_for_update=True, populate_existing=True)
     if request.status == InfoRequestStatus.ANSWERED:
         raise AppError(ErrorCode.INVALID_STATE, "이미 답변한 요청입니다.")
+    if request.status == InfoRequestStatus.CLOSED:
+        raise AppError(ErrorCode.INVALID_STATE, "닫힌 요청입니다.")
     if report.status == ReportStatus.DONE:
         raise AppError(ErrorCode.INVALID_STATE, "조치가 완료된 제보입니다.")
     files = await get_attachable_files(db, user, data.file_ids) if data.file_ids else []
@@ -167,6 +170,27 @@ async def create_response(
     return InfoResponseCreateResponse(
         id=response.id, info_request_id=request.id, created_at=response.created_at
     )
+
+
+async def close_open_requests(db: AsyncSession, report: Report) -> int:
+    """제보의 답변 안 된 요청을 closed 로 닫고 awaiting_info 를 false 로 바꾼다.
+    닫은 요청 개수를 돌려준다.
+
+    조치 완료(done) 처리에서 호출한다. 타임라인 이벤트는 남기지 않는다 (완료 이벤트로 충분).
+    commit 은 호출한 쪽에서 한다. 동시 답변과 겹치지 않게 호출 전에 제보 행을 잠가 두는 것이 좋다.
+    """
+    requests = (
+        await db.scalars(
+            select(InfoRequest)
+            .where(InfoRequest.report_id == report.id, InfoRequest.status == InfoRequestStatus.OPEN)
+            .with_for_update()
+        )
+    ).all()
+    for request in requests:
+        request.status = InfoRequestStatus.CLOSED
+    report.awaiting_info = False
+    await db.flush()
+    return len(requests)
 
 
 async def get_response(db: AsyncSession, response_id: int, user: User) -> InfoResponseDetail:
