@@ -52,6 +52,18 @@ class ReportDetailResponse(Schema):
     info_responses: list[InfoResponseRef]
 
 
+class ReportSubmissionResponse(Schema):
+    """GET /reports/{id}/submission — 작업자 제출 원본 (제출 보고서 모달). 제출 후 바뀌지 않는다."""
+
+    report_id: str  # 제보 코드 (R-001)
+    submitted_at: KSTDatetime | None
+    reporter: UserRef
+    photos: list[PhotoRef]  # 원본 사진, 제출 순서대로. 추가 제출 사진은 GET /info-responses/{id}
+    location: str
+    equipment: str | None
+    description: str
+
+
 # 앞뒤 공백을 지운 뒤 길이를 검사한다 (공백만 입력하면 400)
 Text200 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Text2000 = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]

@@ -16,6 +16,7 @@ from app.reports.schemas import (
     ReportDetailResponse,
     ReportListItem,
     ReportListQuery,
+    ReportSubmissionResponse,
 )
 from app.timeline.schemas import TimelineResponse
 
@@ -62,6 +63,16 @@ async def list_reports(
 async def get_report(report_id: str, user: CurrentUser, db: DbSession) -> ReportDetailResponse:
     """작업자는 본인 제보만, 관리자는 같은 사업장 제보를 조회한다. report_id 는 제보 코드(R-001)."""
     return await service.get_report_detail(db, report_id, user)
+
+
+@router.get("/{report_id}/submission", summary="작업자 제출 원본")
+async def get_report_submission(
+    report_id: str, user: CurrentUser, db: DbSession
+) -> ReportSubmissionResponse:
+    """「작업자 제출 보고서」 모달. 타임라인 SUBMITTED(`ref.kind = submission`)로 연다.
+    처음 제출한 위치·설비·설명과 원본 사진 전체(제출 순서). 추가 제출 사진은 들어가지 않는다.
+    권한은 제보 상세와 같다: 작업자는 본인 제보, 관리자는 같은 사업장 제보."""
+    return await service.get_report_submission(db, report_id, user)
 
 
 @router.get("/{report_id}/timeline", summary="진행 타임라인")

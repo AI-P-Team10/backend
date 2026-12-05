@@ -8,7 +8,12 @@ from app.ai_reports.models import AiReport, AiReportSource
 from app.core.errors import AppError, ErrorCode
 from app.core.schemas import KST, Page, UserRef
 from app.files.models import FileKind
-from app.files.service import file_url, get_attachable_files, get_report_cover_photo
+from app.files.service import (
+    file_url,
+    get_attachable_files,
+    get_report_cover_photo,
+    get_report_original_photos,
+)
 from app.info_requests.models import InfoResponse
 from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import (
@@ -20,6 +25,7 @@ from app.reports.schemas import (
     ReportDetailResponse,
     ReportListItem,
     ReportListQuery,
+    ReportSubmissionResponse,
     ReportTimes,
 )
 from app.reports.status import change_status
@@ -96,6 +102,24 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
         photo=PhotoRef(id=photo.id, url=file_url(photo.id)) if photo else None,
         latest_ai_report=LatestAiReport.from_model(latest_ai) if latest_ai else None,
         info_responses=[InfoResponseRef.model_validate(r) for r in info_responses],
+    )
+
+
+async def get_report_submission(
+    db: AsyncSession, code: str, user: User
+) -> ReportSubmissionResponse:
+    """작업자 제출 원본: 처음 제출한 위치·설비·설명과 원본 사진 전체. 권한은 제보 상세와 같다."""
+    report = await get_viewable_report(db, code, user)
+    reporter = await db.get(User, report.reporter_id)
+    photos = await get_report_original_photos(db, report.id)
+    return ReportSubmissionResponse(
+        report_id=report.code,
+        submitted_at=report.submitted_at,
+        reporter=reporter,
+        photos=[PhotoRef(id=p.id, url=file_url(p.id)) for p in photos],
+        location=report.location_text,
+        equipment=report.equipment_text,
+        description=report.description,
     )
 
 

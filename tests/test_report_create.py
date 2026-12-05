@@ -77,6 +77,17 @@ async def test_created_report_is_viewable(client, seeded):
     assert detail.json()["photo"]["id"] == photo
 
 
+async def test_created_report_submission_keeps_photo_order(client, seeded):
+    photo1, photo2, photo3 = await upload(client), await upload(client), await upload(client)
+    sent = [photo3, photo1, photo2]
+    code = (await client.post("/api/v1/reports", headers=WORKER, json=body(sent))).json()["id"]
+
+    res = await client.get(f"/api/v1/reports/{code}/submission", headers=MANAGER)
+
+    assert res.status_code == 200
+    assert [p["id"] for p in res.json()["photos"]] == sent
+
+
 async def test_equipment_is_optional(client, db, seeded):
     photo = await upload(client)
 
