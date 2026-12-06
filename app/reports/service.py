@@ -95,6 +95,11 @@ async def get_report_submission(
 ) -> ReportSubmissionResponse:
     """작업자 제출 원본: 처음 제출한 위치·설비·설명과 원본 사진 전체. 권한은 제보 상세와 같다."""
     report = await get_viewable_report(db, code, user)
+    return await build_report_submission(db, report)
+
+
+async def build_report_submission(db: AsyncSession, report: Report) -> ReportSubmissionResponse:
+    """호출자가 권한을 검사한 제보의 제출 원본을 조립한다."""
     reporter = await db.get(User, report.reporter_id)
     photos = await get_report_original_photos(db, report.id)
     return ReportSubmissionResponse(
