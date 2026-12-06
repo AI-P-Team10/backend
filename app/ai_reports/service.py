@@ -177,13 +177,24 @@ async def _save_result(
     content: AiReportContent,
     model_name: str,
 ) -> None:
-    """3. 성공 결과 저장: ai_reports 새 버전, 제보 제목 갱신, succeeded, AI_REPORT_GENERATED."""
+    """3. 성공 결과 저장: ai_reports 새 버전, 제보 제목 갱신, succeeded, AI_REPORT_GENERATED.
+
+    다시 생성하는 동안 조치가 완료(done)됐으면 결과를 버리고 완료 당시 버전을 그대로 둔다
+    (완료 보고서가 완료 뒤에 바뀌지 않게). 첫 생성은 버리면 AI 보고서가 영영 없으므로 저장한다.
+    """
     async with session_factory() as db:
         try:
-            report = await db.get(Report, report_id, with_for_update=True)
+            # populate_existing: 생성하는 동안 바뀐 상태(조치 완료 등)를 다시 읽는다
+            report = await db.get(Report, report_id, with_for_update=True, populate_existing=True)
             if report is None:
                 return
             version = await _next_version(db, report_id)
+            if report.status == ReportStatus.DONE and version > 1:
+                logger.info("조치가 완료된 제보라 다시 생성 결과를 버림 (report_id=%s)", report_id)
+                report.ai_status = AiStatus.SUCCEEDED
+                report.ai_error = None
+                await db.commit()
+                return
             db.add(
                 AiReport(
                     report_id=report_id,
