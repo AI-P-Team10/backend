@@ -4,17 +4,17 @@ from datetime import UTC, date, datetime, time, timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai_reports.models import AiReport, AiReportSource
+from app.ai_reports.queries import get_last_ai_generated_at, get_latest_ai_report
 from app.core.errors import AppError, ErrorCode
 from app.core.schemas import KST, Page, UserRef
-from app.files.models import FileKind
 from app.files.service import (
+    attach_files,
     file_url,
     get_attachable_files,
     get_report_cover_photo,
     get_report_original_photos,
 )
-from app.info_requests.models import InfoResponse
+from app.info_requests.queries import list_report_responses
 from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import (
     InfoResponseRef,
@@ -63,25 +63,10 @@ async def get_report_detail(db: AsyncSession, code: str, user: User) -> ReportDe
     reporter = await db.get(User, report.reporter_id)
     assignee = await db.get(User, report.assignee_id) if report.assignee_id else None
 
-    latest_ai = await db.scalar(
-        select(AiReport)
-        .where(AiReport.report_id == report.id)
-        .order_by(AiReport.version.desc())
-        .limit(1)
-    )
-    ai_generated_at = await db.scalar(
-        select(func.max(AiReport.created_at)).where(
-            AiReport.report_id == report.id, AiReport.source == AiReportSource.AI
-        )
-    )
+    latest_ai = await get_latest_ai_report(db, report.id)
+    ai_generated_at = await get_last_ai_generated_at(db, report.id)
     photo = await get_report_cover_photo(db, report.id)
-    info_responses = (
-        await db.scalars(
-            select(InfoResponse)
-            .where(InfoResponse.report_id == report.id)
-            .order_by(InfoResponse.created_at)
-        )
-    ).all()
+    info_responses = await list_report_responses(db, report.id)
 
     return ReportDetailResponse(
         id=report.code,
@@ -259,10 +244,7 @@ async def create_report(db: AsyncSession, user: User, data: ReportCreate) -> Rep
     await db.flush()
     report.code = report_code(report.id)
 
-    for order, file in enumerate(files):
-        file.report_id = report.id
-        file.kind = FileKind.ORIGINAL
-        file.sort_order = order
+    attach_files(files, report_id=report.id)
 
     place = f"{data.location} / {data.equipment}" if data.equipment else data.location
     await add_event(

@@ -82,6 +82,7 @@ app/
     router.py        # 엔드포인트 (HTTP 처리만)
     schemas.py       # Pydantic 요청/응답 모델
     service.py       # 비즈니스 로직, DB 접근
+    queries.py       # (필요할 때) 다른 도메인이 쓰는 읽기 전용 조회. 모델만 import 한다
     models.py        # SQLAlchemy 모델
 alembic/             # 마이그레이션 (versions/에 리비전 파일)
 tests/               # app 구조를 따라 test_<domain>.py
@@ -128,6 +129,9 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
 - `router`: 요청 검증, 의존성 주입, service 호출, 응답 반환만 한다. 비즈니스 로직과 쿼리는 넣지 않는다.
 - `service`: 비즈니스 로직과 DB 쿼리를 담당한다. FastAPI 객체(Request 등)에 의존하지 않는다.
 - 도메인끼리 참조할 때는 다른 도메인의 `service`를 호출한다. 다른 도메인의 router는 import하지 않는다.
+  - 다른 도메인 테이블(예: `AiReport`, `File`, `InfoResponse`)을 직접 `select`하지 않는다. 그 도메인에 조회 함수를 만들어 부른다.
+  - 서로 service를 import해서 순환 import가 되면, 읽기 전용 조회는 그 도메인의 `queries.py`(모델만 import)에 둔다. 예: `ai_reports/queries.py`, `info_requests/queries.py`
+  - 사진을 제보·추가 제출·조치에 붙일 때는 `app.files.service.attach_files(files, report_id=... | info_response_id=... | action_id=...)`를 쓴다 (`kind`, `sort_order`를 함께 채움).
 
 ### FastAPI
 - 의존성은 `Annotated` 방식으로 쓴다: `db: DbSession` (ruff B008 때문에 `= Depends(...)` 기본값 방식은 쓰지 않는다)
@@ -154,6 +158,7 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
 ### 파일(사진)
 - 사진은 먼저 `POST /files`로 올리고, 다른 API는 `file_ids`만 받아 `files.report_id`(또는 `info_response_id`, `action_id`)를 채운다.
   - `file_ids` 검사는 `app.files.service.get_attachable_files(db, user, file_ids)`를 쓴다. 본인이 올렸고 아직 연결 안 된 사진만 통과한다 (아니면 400).
+  - 연결은 `attach_files()`로 한다. 24시간(`ORPHAN_FILE_TTL_HOURS`) 안에 연결되지 않은 사진은 서버가 지운다.
 - 응답에 사진 주소를 넣을 때는 **반드시 `app.files.service.file_url(file.id)`** 를 쓴다. 만료 시각과 서명이 붙은 주소(`/files/1?exp=&sig=`)가 만들어진다.
   - 프론트는 이 주소를 인증 헤더 없이 `<img src>`에 바로 쓴다. 그래서 **누가 볼 수 있는지는 주소를 내려주는 API에서 검사**해야 한다.
 - 저장은 `app/files/storage.py`의 `Storage`(지금은 로컬 `uploads/`)를 쓴다. 파일 경로를 직접 다루지 않는다.

@@ -46,10 +46,14 @@ from app.ai_reports.schemas import (
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.schemas import UserRef
-from app.files.models import File, FileKind
-from app.files.service import file_url, get_report_cover_photo
+from app.files.service import (
+    file_url,
+    get_info_responses_photos,
+    get_report_cover_photo,
+    get_report_original_photos,
+)
 from app.files.storage import Storage
-from app.info_requests.models import InfoRequest, InfoResponse
+from app.info_requests.queries import list_report_responses_with_request
 from app.reports.models import AiStatus, Report, ReportStatus
 from app.reports.schemas import PhotoRef
 from app.reports.service import get_viewable_report
@@ -137,32 +141,9 @@ async def _read_input(
         report = await db.get(Report, report_id)
         if report is None or report.ai_status != AiStatus.PENDING:
             return None, []
-        photos = (
-            await db.scalars(
-                select(File)
-                .where(File.report_id == report_id, File.kind == FileKind.ORIGINAL)
-                .order_by(File.sort_order, File.id)
-            )
-        ).all()
-        responses = (
-            await db.execute(
-                select(InfoResponse, InfoRequest.message)
-                .join(InfoRequest, InfoRequest.id == InfoResponse.request_id)
-                .where(InfoResponse.report_id == report_id)
-                .order_by(InfoResponse.created_at, InfoResponse.id)
-            )
-        ).all()
-        extra_photos = (
-            (
-                await db.scalars(
-                    select(File)
-                    .where(File.info_response_id.in_([r.id for r, _ in responses]))
-                    .order_by(File.info_response_id, File.sort_order, File.id)
-                )
-            ).all()
-            if responses
-            else []
-        )
+        photos = await get_report_original_photos(db, report_id)
+        responses = await list_report_responses_with_request(db, report_id)
+        extra_photos = await get_info_responses_photos(db, [r.id for r, _ in responses])
 
         additional = [
             AdditionalInfo(
