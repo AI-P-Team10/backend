@@ -19,7 +19,9 @@
 | AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ✅ |
 | 제보 확인 | 관리자가 확인하면 검토 중으로 바뀜 | ✅ |
 | 추가 정보 요청 | 관리자 요청 → 작업자 답변 (사진·설명), 다시 생성할 때 AI 입력에 포함 | ✅ |
-| 로그인, 사용자, 위치·설비, 대시보드, 조치 기록 | | ⬜ |
+| 로그인·로그아웃 | 이메일·비밀번호 로그인, JWT Bearer 인증, 클라이언트 로그아웃 | ✅ |
+| 위치·설비 | 로그인 사용자의 사업장 기준 조회 | ✅ |
+| 사용자, 대시보드, 조치 기록 | | ⬜ |
 
 ## 기술 스택
 
@@ -48,7 +50,9 @@ POST /files (사진마다)  →  POST /reports (사진 연결, ai_status=pending
 
 ## 빠른 시작
 
-Docker가 필요합니다. 처음 한 번 `cp .env.example .env`를 실행하세요.
+Docker가 필요합니다. 처음 한 번 `cp .env.example .env`를 실행하세요. Windows PowerShell에서는 `Copy-Item .env.example .env`를 사용합니다.
+
+로그인 테스트 전 `python -c "import secrets; print(secrets.token_hex(32))"`로 키를 생성하고 로컬 `.env`의 `JWT_SECRET`에 넣으세요. `FILE_URL_SECRET`과 다른 값을 사용하고 `.env`는 커밋하지 않습니다. 기존 API 컨테이너에 설정을 반영하려면 `docker compose up -d --build api`를 실행합니다.
 
 ### Mac
 
@@ -75,13 +79,15 @@ make seed
 - API 문서 (Swagger): http://localhost:8000/docs
 - AI 연결 상태: http://localhost:8000/api/v1/health/ai (`"ollama": "ok"`, `"model_installed": "true"`이면 준비 완료)
 
-로그인은 아직 없습니다. 임시로 `X-User-Id` 헤더에 사용자 ID를 넣습니다. Swagger에서는 각 API의 헤더 입력칸에 넣으면 됩니다.
+새 개발 DB에 시드를 넣으면 아래 계정을 사용할 수 있습니다. 공통 비밀번호는 공개 개발용 값인 `team10-dev-only`입니다. `make seed`는 개발 DB의 기존 데이터를 초기화하므로 보존할 데이터가 있다면 실행하지 마세요. 기존 시드 계정에 이전 해시가 남아 있으면 계정 해시만 별도로 갱신해야 합니다.
 
-| X-User-Id | 사용자 | 역할 |
-|---|---|---|
-| 1 | 김현장 | 작업자 |
-| 2 | 김관리 | 관리자 |
-| 3 | 이작업 | 작업자 |
+| ID | 이메일 | 사용자 | 역할 |
+|---|---|---|---|
+| 1 | `worker@a-site.kr` | 김현장 | 작업자 |
+| 2 | `manager@a-site.kr` | 김관리 | 관리자 |
+| 3 | `worker2@a-site.kr` | 이작업 | 작업자 |
+
+Swagger에서 `POST /api/v1/auth/login`에 이메일과 비밀번호를 보내고 응답의 `token`을 복사합니다. **Authorize**에 토큰을 입력하면 보호 API에 `Authorization: Bearer <token>`이 붙습니다. 토큰은 15분 동안 유효합니다. `POST /api/v1/auth/logout`은 `200 {}`를 반환하고, 클라이언트는 보관한 토큰을 삭제합니다. 이미 발급된 토큰은 만료까지 유효합니다.
 
 시드 제보: R-001(검토 중, AI 보고서 v2, 추가 정보 답변), R-002(검토 중), R-003(미확인), R-004(완료, 조치 기록)
 
@@ -100,6 +106,9 @@ uv run fastapi dev app/main.py
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
+| POST | `/auth/login` | 이메일·비밀번호로 로그인하고 `token`, `user` 반환 |
+| POST | `/auth/logout` | Bearer 인증 후 `200 {}` 반환 |
+| GET | `/locations`, `/equipment?location_id={id}` | 로그인 사용자의 사업장 위치·설비 조회 |
 | POST | `/files` | 사진 업로드 (multipart) |
 | GET | `/files/{id}?exp=&sig=` | 사진 보기 (서명 URL, 인증 헤더 없이 `<img src>`에 사용) |
 | POST | `/reports` | 제보 제출 (작업자) |
@@ -153,4 +162,5 @@ make lint      # ruff
 
 - API 통합 테스트입니다. 실제 앱을 호출하고, DB는 실제 PostgreSQL(`app_test`)을 씁니다. 테스트마다 롤백합니다.
 - VLM은 가짜 생성기(`FakeGenerator`)로 바꿔서 실제 모델을 부르지 않습니다.
+- 보호 API 테스트는 운영 토큰 발급 함수와 테스트용 서명 키를 사용합니다. Docker에서 인증·시드 로그인만 확인하려면 `docker compose run --rm api pytest -q tests/test_auth.py tests/test_seed.py`를 실행합니다.
 - 그 밖의 명령어(`Makefile`)와 테스트 작성 규칙은 [AGENTS.md](AGENTS.md)를 보세요.

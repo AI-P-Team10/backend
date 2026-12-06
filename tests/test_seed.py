@@ -16,7 +16,7 @@ async def test_seed_runs_and_is_idempotent(db):
     codes = (await db.scalars(select(Report.code).order_by(Report.code))).all()
     assert codes == ["R-001", "R-002", "R-003", "R-004"]
 
-    # 임시 인증 ID 고정: 1=김현장, 2=김관리
+    # 개발 계정 ID 고정: 1=김현장, 2=김관리
     assert (await db.get(User, 1)).name == "김현장"
     assert (await db.get(User, 2)).name == "김관리"
 
@@ -29,7 +29,25 @@ async def test_seed_runs_and_is_idempotent(db):
     assert await db.scalar(select(func.count()).select_from(TimelineEvent)) == 16
 
 
-async def test_seed_copies_photos_to_storage(client, db, storage):
+async def test_seed_accounts_can_log_in(client, db, bearer_headers):
+    await seed(db)
+
+    for email, user_id, role in (
+        ("worker@a-site.kr", 1, "worker"),
+        ("manager@a-site.kr", 2, "manager"),
+        ("worker2@a-site.kr", 3, "worker"),
+    ):
+        response = await client.post(
+            "/api/v1/auth/login", json={"email": email, "password": "team10-dev-only"}
+        )
+        assert response.status_code == 200
+        assert response.json()["user"]["id"] == user_id
+        assert response.json()["user"]["role"] == role
+        headers = {"Authorization": f"Bearer {response.json()['token']}"}
+        assert (await client.get("/api/v1/locations", headers=headers)).status_code == 200
+
+
+async def test_seed_copies_photos_to_storage(bearer_headers, client, db, storage):
     """storage 를 넘기면 시드 사진이 저장소에 복사돼, 상세의 사진 주소로 바로 받을 수 있다."""
     await seed(db, storage)
 
@@ -38,21 +56,21 @@ async def test_seed_copies_photos_to_storage(client, db, storage):
     for path in paths:
         assert await storage.read(path)
 
-    detail = await client.get("/api/v1/reports/R-001", headers={"X-User-Id": "2"})
+    detail = await client.get("/api/v1/reports/R-001", headers=bearer_headers(2))
     photo = await client.get(f"/api/v1{detail.json()['photo']['url']}")  # 인증 헤더 없이
     assert photo.status_code == 200
     assert photo.headers["content-type"] == "image/jpeg"
 
 
-async def test_seed_report_can_be_regenerated(client, db, storage):
+async def test_seed_report_can_be_regenerated(bearer_headers, client, db, storage):
     """시드 제보도 사진이 있어서 다시 생성할 수 있다 (생성은 FakeGenerator)."""
     await seed(db, storage)
 
     res = await client.post(
-        "/api/v1/reports/R-002/ai-reports/regenerate", headers={"X-User-Id": "2"}
+        "/api/v1/reports/R-002/ai-reports/regenerate", headers=bearer_headers(2)
     )
 
     assert res.status_code == 202
-    detail = (await client.get("/api/v1/reports/R-002", headers={"X-User-Id": "2"})).json()
+    detail = (await client.get("/api/v1/reports/R-002", headers=bearer_headers(2))).json()
     assert (detail["ai_status"], detail["ai_error"]) == ("succeeded", None)
     assert detail["latest_ai_report"]["version"] == 2

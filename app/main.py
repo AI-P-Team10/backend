@@ -11,6 +11,7 @@ import app.db.models  # noqa: F401  전체 모델 등록 (FK가 다른 도메인
 from app.ai_reports.generator import get_report_generator
 from app.ai_reports.router import router as ai_reports_router
 from app.ai_reports.service import generate_ai_report, pending_report_ids
+from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.db.session import SessionLocal
@@ -90,6 +91,7 @@ app.add_middleware(
 
 api_router = APIRouter(prefix=settings.API_V1_PREFIX)
 api_router.include_router(health_router)
+api_router.include_router(auth_router)
 api_router.include_router(master_router)
 api_router.include_router(reports_router)
 api_router.include_router(files_router)

@@ -6,7 +6,7 @@
 """
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,11 +16,25 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from app.ai_reports.generator import GenerationError, ReportInput, get_report_generator
 from app.ai_reports.schemas import AiReportContent
-from app.core.config import settings
+from app.auth.tokens import create_access_token
+from app.core.config import Settings, settings
 from app.db.models import Base
 from app.db.session import get_db, get_session_factory
 from app.files.storage import LocalStorage, get_storage
 from app.main import app
+
+
+@pytest.fixture
+def bearer_headers(monkeypatch: pytest.MonkeyPatch) -> Callable[[int | None], dict[str, str]]:
+    monkeypatch.setenv("JWT_SECRET", "pytest-only-signing-key-with-at-least-32-bytes")
+    monkeypatch.setattr("app.auth.tokens.settings", Settings())
+
+    def headers_for(user_id: int | None) -> dict[str, str]:
+        if user_id is None:
+            return {}
+        return {"Authorization": f"Bearer {create_access_token(user_id)}"}
+
+    return headers_for
 
 
 @pytest.fixture(scope="session")

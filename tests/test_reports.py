@@ -3,9 +3,9 @@ import pytest
 from app.db.seed import SEED_PASSWORD_HASH, seed
 from app.users.models import Site, User, UserRole
 
-WORKER = {"X-User-Id": "1"}  # 김현장 (R-001, R-002, R-004 제보자)
-MANAGER = {"X-User-Id": "2"}  # 김관리
-OTHER_WORKER = {"X-User-Id": "3"}  # 이작업 (R-003 제보자)
+WORKER_ID = 1  # 김현장 (R-001, R-002, R-004 제보자)
+MANAGER_ID = 2  # 김관리
+OTHER_WORKER_ID = 3  # 이작업 (R-003 제보자)
 
 
 @pytest.fixture
@@ -13,8 +13,8 @@ async def seeded(db):
     await seed(db)
 
 
-async def test_get_report_detail(client, seeded):
-    res = await client.get("/api/v1/reports/R-001", headers=WORKER)
+async def test_get_report_detail(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-001", headers=bearer_headers(WORKER_ID))
 
     assert res.status_code == 200
     body = res.json()
@@ -33,20 +33,20 @@ async def test_get_report_detail(client, seeded):
     assert len(body["info_responses"]) == 1
 
 
-async def test_manager_can_view_any_report_in_site(client, seeded):
-    res = await client.get("/api/v1/reports/R-003", headers=MANAGER)
+async def test_manager_can_view_any_report_in_site(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-003", headers=bearer_headers(MANAGER_ID))
     assert res.status_code == 200
     assert res.json()["assignee"] is None
 
 
-async def test_worker_cannot_view_others_report(client, seeded):
-    res = await client.get("/api/v1/reports/R-001", headers=OTHER_WORKER)
+async def test_worker_cannot_view_others_report(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-001", headers=bearer_headers(OTHER_WORKER_ID))
     assert res.status_code == 403
     assert res.json()["error"]["code"] == "FORBIDDEN"
 
 
-async def test_report_not_found(client, seeded):
-    res = await client.get("/api/v1/reports/R-999", headers=MANAGER)
+async def test_report_not_found(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-999", headers=bearer_headers(MANAGER_ID))
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "NOT_FOUND"
 
@@ -59,8 +59,8 @@ async def test_requires_login(client, seeded):
 # ── GET /reports/{id}/submission 제출 원본 ──────────────────
 
 
-async def test_get_report_submission(client, seeded):
-    res = await client.get("/api/v1/reports/R-001/submission", headers=WORKER)
+async def test_get_report_submission(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-001/submission", headers=bearer_headers(WORKER_ID))
 
     assert res.status_code == 200
     body = res.json()
@@ -76,9 +76,9 @@ async def test_get_report_submission(client, seeded):
     }
 
 
-async def test_report_submission_photo_is_signed_url(client, seeded):
-    detail = (await client.get("/api/v1/reports/R-001", headers=MANAGER)).json()
-    res = await client.get("/api/v1/reports/R-001/submission", headers=MANAGER)
+async def test_report_submission_photo_is_signed_url(bearer_headers, client, seeded):
+    detail = (await client.get("/api/v1/reports/R-001", headers=bearer_headers(MANAGER_ID))).json()
+    res = await client.get("/api/v1/reports/R-001/submission", headers=bearer_headers(MANAGER_ID))
 
     photo = res.json()["photos"][0]
     assert photo == detail["photo"]  # 대표 사진 = 원본 첫 장
@@ -86,15 +86,17 @@ async def test_report_submission_photo_is_signed_url(client, seeded):
 
 
 @pytest.mark.parametrize(
-    ("headers", "code", "status", "error"),
+    ("user_id", "code", "status", "error"),
     [
-        (OTHER_WORKER, "R-001", 403, "FORBIDDEN"),
-        (MANAGER, "R-999", 404, "NOT_FOUND"),
-        ({}, "R-001", 401, "UNAUTHORIZED"),
+        (OTHER_WORKER_ID, "R-001", 403, "FORBIDDEN"),
+        (MANAGER_ID, "R-999", 404, "NOT_FOUND"),
+        (None, "R-001", 401, "UNAUTHORIZED"),
     ],
 )
-async def test_report_submission_errors(client, seeded, headers, code, status, error):
-    res = await client.get(f"/api/v1/reports/{code}/submission", headers=headers)
+async def test_report_submission_errors(
+    bearer_headers, client, seeded, user_id, code, status, error
+):
+    res = await client.get(f"/api/v1/reports/{code}/submission", headers=bearer_headers(user_id))
     assert res.status_code == status
     assert res.json()["error"]["code"] == error
 
@@ -106,8 +108,8 @@ def codes(res) -> list[str]:
     return [item["id"] for item in res.json()["items"]]
 
 
-async def test_manager_lists_site_reports_newest_first(client, seeded):
-    res = await client.get("/api/v1/reports", headers=MANAGER)
+async def test_manager_lists_site_reports_newest_first(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports", headers=bearer_headers(MANAGER_ID))
 
     assert res.status_code == 200
     body = res.json()
@@ -126,11 +128,11 @@ async def test_manager_lists_site_reports_newest_first(client, seeded):
     }
 
 
-async def test_worker_lists_only_own_reports(client, seeded):
-    res = await client.get("/api/v1/reports", headers=WORKER)
+async def test_worker_lists_only_own_reports(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports", headers=bearer_headers(WORKER_ID))
     assert codes(res) == ["R-001", "R-002", "R-004"]
 
-    res = await client.get("/api/v1/reports", headers=OTHER_WORKER)
+    res = await client.get("/api/v1/reports", headers=bearer_headers(OTHER_WORKER_ID))
     assert codes(res) == ["R-003"]
 
 
@@ -149,24 +151,28 @@ async def test_worker_lists_only_own_reports(client, seeded):
         ({"status": "reviewing", "q": "펌프"}, ["R-001"]),
     ],
 )
-async def test_list_filters(client, seeded, params, expected):
-    res = await client.get("/api/v1/reports", params=params, headers=MANAGER)
+async def test_list_filters(bearer_headers, client, seeded, params, expected):
+    res = await client.get("/api/v1/reports", params=params, headers=bearer_headers(MANAGER_ID))
 
     assert res.status_code == 200
     assert codes(res) == expected
     assert res.json()["total"] == len(expected)
 
 
-async def test_list_paging(client, seeded):
-    res = await client.get("/api/v1/reports", params={"page": 2, "size": 3}, headers=MANAGER)
+async def test_list_paging(bearer_headers, client, seeded):
+    res = await client.get(
+        "/api/v1/reports", params={"page": 2, "size": 3}, headers=bearer_headers(MANAGER_ID)
+    )
 
     assert codes(res) == ["R-004"]
     assert (res.json()["page"], res.json()["size"], res.json()["total"]) == (2, 3, 4)
 
 
-async def test_list_empty_for_new_worker(client, seeded):
+async def test_list_empty_for_new_worker(bearer_headers, client, seeded):
     """W11 등록한 제보가 없어요: 빈 배열"""
-    res = await client.get("/api/v1/reports", params={"status": "done"}, headers=OTHER_WORKER)
+    res = await client.get(
+        "/api/v1/reports", params={"status": "done"}, headers=bearer_headers(OTHER_WORKER_ID)
+    )
 
     assert res.status_code == 200
     assert res.json()["items"] == [] and res.json()["total"] == 0
@@ -182,16 +188,16 @@ async def test_list_empty_for_new_worker(client, seeded):
         {"from": "11/30"},
     ],
 )
-async def test_list_invalid_query(client, seeded, params):
-    res = await client.get("/api/v1/reports", params=params, headers=MANAGER)
+async def test_list_invalid_query(bearer_headers, client, seeded, params):
+    res = await client.get("/api/v1/reports", params=params, headers=bearer_headers(MANAGER_ID))
 
     assert res.status_code == 400
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-async def test_list_invalid_range_message(client, seeded):
+async def test_list_invalid_range_message(bearer_headers, client, seeded):
     params = {"from": "2026-11-30", "to": "2026-11-29"}
-    res = await client.get("/api/v1/reports", params=params, headers=MANAGER)
+    res = await client.get("/api/v1/reports", params=params, headers=bearer_headers(MANAGER_ID))
 
     assert res.json()["error"]["message"] == "from 은 to 보다 늦을 수 없습니다."
 
@@ -204,8 +210,8 @@ async def test_list_requires_login(client, seeded):
 # ── GET /reports/{id}/timeline ─────────────────────────────
 
 
-async def test_timeline_oldest_first_with_refs(client, seeded):
-    res = await client.get("/api/v1/reports/R-001/timeline", headers=WORKER)
+async def test_timeline_oldest_first_with_refs(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-001/timeline", headers=bearer_headers(WORKER_ID))
 
     assert res.status_code == 200
     items = res.json()["items"]
@@ -237,17 +243,19 @@ async def test_timeline_oldest_first_with_refs(client, seeded):
     assert acknowledged["actor"] == {"id": 2, "name": "김관리"}
 
 
-async def test_timeline_completed_report(client, seeded):
-    res = await client.get("/api/v1/reports/R-004/timeline", headers=MANAGER)
+async def test_timeline_completed_report(bearer_headers, client, seeded):
+    res = await client.get("/api/v1/reports/R-004/timeline", headers=bearer_headers(MANAGER_ID))
 
     items = res.json()["items"]
     assert items[-1]["type"] == "COMPLETED"
     assert items[-2]["ref"]["kind"] == "action"
 
 
-async def test_timeline_permissions(client, seeded):
-    other = await client.get("/api/v1/reports/R-001/timeline", headers=OTHER_WORKER)
-    missing = await client.get("/api/v1/reports/R-999/timeline", headers=MANAGER)
+async def test_timeline_permissions(bearer_headers, client, seeded):
+    other = await client.get(
+        "/api/v1/reports/R-001/timeline", headers=bearer_headers(OTHER_WORKER_ID)
+    )
+    missing = await client.get("/api/v1/reports/R-999/timeline", headers=bearer_headers(MANAGER_ID))
     anonymous = await client.get("/api/v1/reports/R-001/timeline")
 
     assert other.status_code == 403
@@ -258,8 +266,8 @@ async def test_timeline_permissions(client, seeded):
 # ── POST /reports/{id}/acknowledge ─────────────────────────
 
 
-async def test_acknowledge_unreviewed_report(client, seeded):
-    res = await client.post("/api/v1/reports/R-003/acknowledge", headers=MANAGER)
+async def test_acknowledge_unreviewed_report(bearer_headers, client, seeded):
+    res = await client.post("/api/v1/reports/R-003/acknowledge", headers=bearer_headers(MANAGER_ID))
 
     assert res.status_code == 200
     body = res.json()
@@ -267,31 +275,45 @@ async def test_acknowledge_unreviewed_report(client, seeded):
     assert body["status"] == "reviewing"
     assert body["acknowledged_at"].endswith("+09:00")
 
-    detail = (await client.get("/api/v1/reports/R-003", headers=MANAGER)).json()
+    detail = (await client.get("/api/v1/reports/R-003", headers=bearer_headers(MANAGER_ID))).json()
     assert detail["status"] == "reviewing"
     assert detail["times"]["acknowledged_at"] == body["acknowledged_at"]
-    timeline = (await client.get("/api/v1/reports/R-003/timeline", headers=MANAGER)).json()
+    timeline = (
+        await client.get("/api/v1/reports/R-003/timeline", headers=bearer_headers(MANAGER_ID))
+    ).json()
     last = timeline["items"][-1]
     assert last["type"] == "ACKNOWLEDGED"
     assert last["actor"] == {"id": 2, "name": "김관리"}
 
 
-async def test_acknowledge_twice_records_once(client, seeded):
-    first = await client.post("/api/v1/reports/R-003/acknowledge", headers=MANAGER)
-    second = await client.post("/api/v1/reports/R-003/acknowledge", headers=MANAGER)
+async def test_acknowledge_twice_records_once(bearer_headers, client, seeded):
+    first = await client.post(
+        "/api/v1/reports/R-003/acknowledge", headers=bearer_headers(MANAGER_ID)
+    )
+    second = await client.post(
+        "/api/v1/reports/R-003/acknowledge", headers=bearer_headers(MANAGER_ID)
+    )
 
     assert second.status_code == 200
     assert second.json() == first.json()
-    timeline = (await client.get("/api/v1/reports/R-003/timeline", headers=MANAGER)).json()
+    timeline = (
+        await client.get("/api/v1/reports/R-003/timeline", headers=bearer_headers(MANAGER_ID))
+    ).json()
     assert [i["type"] for i in timeline["items"]].count("ACKNOWLEDGED") == 1
 
 
 @pytest.mark.parametrize(("code", "status"), [("R-002", "reviewing"), ("R-004", "done")])
-async def test_acknowledge_already_acknowledged_keeps_state(client, seeded, code, status):
+async def test_acknowledge_already_acknowledged_keeps_state(
+    bearer_headers, client, seeded, code, status
+):
     """이미 확인된 제보(완료 포함)는 바꾸지 않고 200. 상세를 열 때마다 호출해도 된다."""
-    before = await client.get(f"/api/v1/reports/{code}/timeline", headers=MANAGER)
-    res = await client.post(f"/api/v1/reports/{code}/acknowledge", headers=MANAGER)
-    after = await client.get(f"/api/v1/reports/{code}/timeline", headers=MANAGER)
+    before = await client.get(
+        f"/api/v1/reports/{code}/timeline", headers=bearer_headers(MANAGER_ID)
+    )
+    res = await client.post(
+        f"/api/v1/reports/{code}/acknowledge", headers=bearer_headers(MANAGER_ID)
+    )
+    after = await client.get(f"/api/v1/reports/{code}/timeline", headers=bearer_headers(MANAGER_ID))
 
     assert res.status_code == 200
     assert res.json()["status"] == status
@@ -299,7 +321,7 @@ async def test_acknowledge_already_acknowledged_keeps_state(client, seeded, code
     assert after.json() == before.json()
 
 
-async def test_acknowledge_permissions(client, seeded, db):
+async def test_acknowledge_permissions(bearer_headers, client, seeded, db):
     other_site = Site(name="B 사업장")
     db.add(other_site)
     await db.flush()
@@ -311,9 +333,13 @@ async def test_acknowledge_permissions(client, seeded, db):
     await db.flush()
 
     url = "/api/v1/reports/R-003/acknowledge"
-    worker = await client.post(url, headers=OTHER_WORKER)  # 본인 제보여도 작업자는 불가
-    other = await client.post(url, headers={"X-User-Id": str(other_manager.id)})
-    missing = await client.post("/api/v1/reports/R-999/acknowledge", headers=MANAGER)
+    worker = await client.post(
+        url, headers=bearer_headers(OTHER_WORKER_ID)
+    )  # 본인 제보여도 작업자는 불가
+    other = await client.post(url, headers=bearer_headers(other_manager.id))
+    missing = await client.post(
+        "/api/v1/reports/R-999/acknowledge", headers=bearer_headers(MANAGER_ID)
+    )
     anonymous = await client.post(url)
 
     assert worker.status_code == 403
@@ -321,5 +347,5 @@ async def test_acknowledge_permissions(client, seeded, db):
     assert other.json()["error"]["message"] == "다른 사업장의 제보입니다."
     assert missing.status_code == 404
     assert anonymous.status_code == 401
-    detail = (await client.get("/api/v1/reports/R-003", headers=MANAGER)).json()
+    detail = (await client.get("/api/v1/reports/R-003", headers=bearer_headers(MANAGER_ID))).json()
     assert detail["status"] == "unreviewed"

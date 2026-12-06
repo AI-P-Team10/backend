@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_FILE_URL_SECRET = "dev-only-file-url-secret"
@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     ORPHAN_FILE_CLEANUP_INTERVAL_SECONDS: int = (
         3600  # 정리 주기. 서버 시작 때 한 번 하고 이 간격으로
     )
+
+    # JWT 발급과 검증에 사용하는 별도의 서명 키
+    JWT_SECRET: SecretStr | None = None
 
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"

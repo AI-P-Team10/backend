@@ -6,7 +6,7 @@
 seed() 는 테스트가 쓰는 고정 데이터(R-001~R-004)이고, 실행하면 seed_demo() 로
 프론트 연동용 최근 7일 제보 16건(R-005~R-020)을 더 넣는다.
 
-임시 인증용 사용자 ID: 1 = 김현장(worker), 2 = 김관리(manager), 3 = 이작업(worker)
+개발용 사용자 ID: 1 = 김현장(worker), 2 = 김관리(manager), 3 = 이작업(worker)
 시드는 과거 시각을 그대로 넣어야 해서 change_status()/add_event() 대신 값을 직접 넣는다.
 """
 
@@ -30,6 +30,7 @@ from app.ai_reports.schemas import (
     Observation,
     RiskAssessment,
 )
+from app.core.config import settings
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
 from app.files.models import File, FileKind
@@ -42,8 +43,11 @@ from app.timeline.service import DEFAULT_TITLES
 from app.users.models import Site, User, UserRole
 
 KST = timezone(timedelta(hours=9))
-# 로그인 구현 전 임시 값. 로그인 담당이 해시 방식을 정하면 시드도 같이 바꾼다.
-SEED_PASSWORD_HASH = "!seed-password-not-set"
+# README에 공개된 개발 계정 비밀번호의 Argon2id 해시.
+SEED_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$CF2Dx6BktoFgZBtM7khXyw"
+    "$BOfSt2xpKshzzar6MC8qVsMcTqoQPXgi9IunyJS0w+Y"
+)
 AI_MODEL = "qwen3-vl:8b-instruct"
 
 
@@ -401,6 +405,9 @@ async def seed(db: AsyncSession, storage: Storage | None = None) -> None:
 
 
 async def main() -> None:
+    if settings.ENV != "local":
+        raise SystemExit("개발용 시드는 ENV=local에서만 실행할 수 있습니다.")
+
     from app.db.seed_demo import DEMOS, seed_demo  # seed_demo 가 이 모듈을 import 한다
 
     async with SessionLocal() as db:
