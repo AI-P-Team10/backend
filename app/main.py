@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import app.db.models  # noqa: F401  전체 모델 등록 (FK가 다른 도메인 테이블을 찾을 수 있게)
+from app.actions.router import router as actions_router
 from app.ai_reports.generator import get_report_generator
 from app.ai_reports.router import router as ai_reports_router
 from app.ai_reports.service import generate_ai_report, pending_report_ids
@@ -101,5 +102,6 @@ api_router.include_router(ai_reports_router)
 api_router.include_router(info_requests_router)
 api_router.include_router(users_router)
 api_router.include_router(dashboard_router)
+api_router.include_router(actions_router)
 
 app.include_router(api_router)

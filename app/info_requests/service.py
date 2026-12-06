@@ -12,19 +12,23 @@
 조치 완료 때는 close_open_requests() 로 답변 안 된 요청을 closed 로 닫는다.
 """
 
+from collections import defaultdict
 from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.core.schemas import UserRef
 from app.files.service import (
     attach_files,
     file_url,
     get_attachable_files,
     get_info_response_photos,
+    get_info_responses_photos,
 )
 from app.info_requests.models import InfoRequest, InfoRequestStatus, InfoResponse
+from app.info_requests.queries import list_report_responses_with_request
 from app.info_requests.schemas import (
     InfoRequestCreate,
     InfoRequestCreateResponse,
@@ -134,6 +138,8 @@ async def create_response(
     if request.target_user_id != user.id:
         raise AppError(ErrorCode.FORBIDDEN, "본인에게 온 요청에만 답변할 수 있습니다.")
 
+    # 조치 완료와 동일하게 제보 → 요청 순서로 잠근다.
+    report = await db.get(Report, report.id, with_for_update=True, populate_existing=True)
     request = await db.get(InfoRequest, request.id, with_for_update=True, populate_existing=True)
     if request.status == InfoRequestStatus.ANSWERED:
         raise AppError(ErrorCode.INVALID_STATE, "이미 답변한 요청입니다.")
@@ -204,12 +210,50 @@ async def get_response(db: AsyncSession, response_id: int, user: User) -> InfoRe
     request = await db.get(InfoRequest, response.request_id)
     responder = await db.get(User, response.responder_id)
     photos = await get_info_response_photos(db, response.id)
+    return _response_detail(
+        response,
+        report.code,
+        request.message,
+        UserRef.model_validate(responder),
+        [PhotoRef(id=p.id, url=file_url(p.id)) for p in photos],
+    )
+
+
+async def list_response_details(db: AsyncSession, report: Report) -> list[InfoResponseDetail]:
+    """호출자가 권한을 검사한 제보의 추가 제출 상세를 일괄 조회한다."""
+    rows = await list_report_responses_with_request(db, report.id)
+    if not rows:
+        return []
+    responders = {
+        user.id: UserRef.model_validate(user)
+        for user in await db.scalars(
+            select(User).where(User.id.in_({response.responder_id for response, _ in rows}))
+        )
+    }
+    photos: defaultdict[int, list[PhotoRef]] = defaultdict(list)
+    for file in await get_info_responses_photos(db, [response.id for response, _ in rows]):
+        photos[file.info_response_id].append(PhotoRef(id=file.id, url=file_url(file.id)))
+    return [
+        _response_detail(
+            response, report.code, message, responders[response.responder_id], photos[response.id]
+        )
+        for response, message in rows
+    ]
+
+
+def _response_detail(
+    response: InfoResponse,
+    code: str,
+    message: str,
+    responder: UserRef,
+    photos: list[PhotoRef],
+) -> InfoResponseDetail:
     return InfoResponseDetail(
         id=response.id,
-        report_id=report.code,
-        info_request=InfoRequestRef(id=request.id, message=request.message),
+        report_id=code,
+        info_request=InfoRequestRef(id=response.request_id, message=message),
         submitted_by=responder,
         created_at=response.created_at,
-        photos=[PhotoRef(id=p.id, url=file_url(p.id)) for p in photos],
+        photos=photos,
         description=response.description,
     )
