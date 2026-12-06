@@ -11,6 +11,7 @@
   서버가 재시작되면 BackgroundTasks 가 사라지므로, 시작 시 pending 제보를 다시 생성한다 (main.py).
 
 VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성한다 (_lock).
+그래서 한 건의 생성 시간에 상한을 둔다 (settings.ai_total_timeout, 넘으면 failed).
 
 조회·수정 (API)
   GET  /reports/{id}/ai-reports                       버전 목록 (관리자)
@@ -42,6 +43,7 @@ from app.ai_reports.schemas import (
     AiReportVersionItem,
     AiReportVersionList,
 )
+from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.schemas import UserRef
 from app.files.models import File, FileKind
@@ -98,7 +100,13 @@ async def generate_ai_report(
                 data.images.append(image)
             if not data.images:
                 raise GenerationError("첨부된 사진이 없습니다.")
-            content = await generator.generate(data)
+            # 한 건이 lock 을 오래 잡지 않게 전체 시간에 상한을 둔다
+            limit = settings.ai_total_timeout
+            try:
+                async with asyncio.timeout(limit):
+                    content = await generator.generate(data)
+            except TimeoutError:
+                raise GenerationError(f"AI 보고서 생성 시간 초과 ({limit}초)") from None
         except GenerationError as e:
             await _mark_failed(report_id, session_factory, str(e))
             return

@@ -5,6 +5,7 @@
   → 테스트끼리 데이터가 섞이지 않는다. 테스트 안에서 commit() 해도 savepoint 라 롤백된다.
 """
 
+import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -71,9 +72,12 @@ class FakeGenerator:
     def __init__(self) -> None:
         self.calls: list[ReportInput] = []
         self.error: str | None = None
+        self.delay: float = 0  # 초. 느린 생성을 흉내낸다
 
     async def generate(self, data: ReportInput) -> AiReportContent:
         self.calls.append(data)
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.error:
             raise GenerationError(self.error)
         return AiReportContent.model_validate(FAKE_CONTENT)

@@ -76,11 +76,14 @@ def prepare_image(data: bytes, max_side: int) -> bytes:
 class OllamaReportGenerator:
     """Ollama /api/chat 호출. 응답 형태는 AiReportContent JSON 스키마로 강제하고 다시 검증한다."""
 
-    def __init__(self, host: str, model: str, timeout: float, max_side: int) -> None:
+    def __init__(
+        self, host: str, model: str, timeout: float, max_side: int, format_retries: int = 1
+    ) -> None:
         self.host = host.rstrip("/")
         self.model_name = model
         self.timeout = timeout
         self.max_side = max_side
+        self.format_retries = format_retries
 
     async def generate(self, data: ReportInput) -> AiReportContent:
         """2단계 호출 (prompt.py 참고): ① 사진만 보고 묘사 → ② 묘사 + 제보 정보로 보고서."""
@@ -130,9 +133,10 @@ class OllamaReportGenerator:
             "options": {"temperature": 0.2},  # 보고서는 창의성보다 일관성
             "messages": messages,
         }
-        # 형식이 어긋나는 경우가 드물게 있어 한 번 더 시도한다
+        # 형식이 어긋나는 경우가 드물게 있어 format_retries 번 더 시도한다.
+        # 시간 초과는 다시 해도 비슷하게 걸리므로 바로 실패로 끝낸다 (뒤의 제보가 밀리지 않게)
         last_error = ""
-        for _ in range(2):
+        for _ in range(1 + self.format_retries):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     res = await client.post(f"{self.host}/api/chat", json=payload)
@@ -153,6 +157,7 @@ def get_report_generator() -> ReportGenerator:
         model=settings.OLLAMA_MODEL,
         timeout=settings.OLLAMA_TIMEOUT_SECONDS,
         max_side=settings.AI_IMAGE_MAX_SIDE,
+        format_retries=settings.AI_FORMAT_RETRIES,
     )
 
 

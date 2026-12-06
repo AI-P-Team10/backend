@@ -31,8 +31,18 @@ class Settings(BaseSettings):
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen3-vl:8b-instruct"  # thinking 없는 버전 (JSON 출력 안정·빠름)
-    OLLAMA_TIMEOUT_SECONDS: int = 180  # 보고서 1건 생성 제한 시간 (M4 16GB 기준 약 45초)
+    # VLM 호출 1번(사진 묘사 또는 보고서 작성)의 제한 시간. M4 16GB 8b 기준 한 번에 약 20초
+    OLLAMA_TIMEOUT_SECONDS: int = 120
+    # 응답 형식(JSON)이 어긋났을 때 다시 시도하는 횟수. 시간 초과·접속 실패는 다시 시도하지 않는다
+    AI_FORMAT_RETRIES: int = 1
+    # 제보 1건 생성 전체 제한 시간. 0 이면 OLLAMA_TIMEOUT_SECONDS × 2 (두 단계를 한 번씩).
+    # 한 번에 한 건씩 생성하므로, 한 건이 오래 걸리면 뒤의 제보가 모두 기다린다
+    AI_TOTAL_TIMEOUT_SECONDS: int = 0
     AI_IMAGE_MAX_SIDE: int = 1024  # VLM 에 보내는 사진 긴 변 (원본은 그대로 보관)
+
+    @property
+    def ai_total_timeout(self) -> int:
+        return self.AI_TOTAL_TIMEOUT_SECONDS or self.OLLAMA_TIMEOUT_SECONDS * 2
 
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":
