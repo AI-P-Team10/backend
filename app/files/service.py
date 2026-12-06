@@ -2,7 +2,7 @@
 
 전체 흐름
   1) 업로드   POST /files (로그인 필요)
-       → 형식·크기 검사 → 저장소에 저장 → files 행 생성 (아직 어떤 제보에도 연결 안 됨)
+       → 형식·크기 검사, 디코딩 확인 → 저장소에 저장 → files 행 생성 (아직 어떤 제보에도 연결 안 됨)
        → { id, url } 반환
   2) 연결     POST /reports 등에서 file_ids 를 받아 files.report_id 등을 채운다 (각 API 담당)
   3) 주소     제보 상세 등 사진을 보여주는 API가 권한 검사를 한 뒤 file_url(id) 로 서명 URL을 만든다
@@ -91,6 +91,14 @@ def detect_image_mime(data: bytes) -> str | None:
     return None
 
 
+def check_image_decodes(data: bytes) -> None:
+    """사진을 끝까지 디코딩해 본다. 앞부분만 이미지처럼 생긴 깨진 파일은 여기서 예외가 난다.
+    verify()는 JPEG 끝이 잘린 파일을 통과시키므로 load()로 픽셀까지 읽는다.
+    픽셀 수가 지나치게 많은 사진(압축 폭탄)은 Pillow 가 DecompressionBombError 를 낸다."""
+    with Image.open(io.BytesIO(data)) as img:
+        img.load()
+
+
 def heic_to_jpeg(data: bytes) -> bytes:
     """HEIC(아이폰 기본 형식)를 JPEG 로 바꾼다. 크롬·엣지·파이어폭스는 <img> 로 HEIC 를 못 보여준다.
     EXIF 회전을 반영하고, 위치 정보 등 EXIF 는 버린다."""
@@ -117,6 +125,12 @@ async def create_file(db: AsyncSession, storage: Storage, *, uploader: User, dat
         except Exception as e:
             raise AppError(ErrorCode.UNSUPPORTED_FILE, "HEIC 사진을 읽을 수 없습니다.") from e
         mime = "image/jpeg"
+    else:
+        # 깨진 사진은 지금 거부한다. 그대로 두면 제보를 낸 뒤 AI 생성 단계에서야 실패한다
+        try:
+            await anyio.to_thread.run_sync(check_image_decodes, data)
+        except Exception as e:
+            raise AppError(ErrorCode.UNSUPPORTED_FILE, "사진 파일을 열 수 없습니다.") from e
 
     # 2. 저장소에 저장. 파일명은 원본 이름 대신 무작위 uuid (충돌·경로 조작 방지), 월별 폴더
     key = f"{datetime.now(KST):%Y/%m}/{uuid.uuid4().hex}{ALLOWED_IMAGE_TYPES[mime]}"

@@ -16,9 +16,9 @@ from app.db.seed import seed
 from app.files.models import File
 from app.reports.models import AiStatus, Report
 from app.timeline.models import EventType, TimelineEvent
+from tests.images import JPEG
 
 WORKER = {"X-User-Id": "1"}
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 
 
 @pytest.fixture
