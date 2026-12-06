@@ -22,6 +22,7 @@ from app.health.router import router as health_router
 from app.info_requests.router import router as info_requests_router
 from app.master.router import router as master_router
 from app.reports.router import router as reports_router
+from app.users.router import router as users_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -97,6 +98,6 @@ api_router.include_router(reports_router)
 api_router.include_router(files_router)
 api_router.include_router(ai_reports_router)
 api_router.include_router(info_requests_router)
-# 새 도메인 라우터는 여기에 추가: api_router.include_router(users_router)
+api_router.include_router(users_router)
 
 app.include_router(api_router)
