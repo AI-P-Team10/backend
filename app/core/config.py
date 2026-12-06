@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     # 사진 서명 URL. 배포 환경에서는 반드시 긴 무작위 값으로 바꾼다.
     FILE_URL_SECRET: str = DEV_FILE_URL_SECRET
     FILE_URL_TTL_SECONDS: int = 3600  # 서명 URL 유효 시간 (실제로는 1~2배 사이)
+    # 올렸지만 제보·추가 제출·조치에 연결되지 않은 사진은 이 시간이 지나면 지운다 (제출 취소 등)
+    ORPHAN_FILE_TTL_HOURS: int = 24
+    ORPHAN_FILE_CLEANUP_INTERVAL_SECONDS: int = (
+        3600  # 정리 주기. 서버 시작 때 한 번 하고 이 간격으로
+    )
 
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"
