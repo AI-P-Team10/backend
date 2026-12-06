@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 import app.main as main
 from app.ai_reports import generator as generator_module
@@ -18,7 +18,7 @@ from app.ai_reports.service import generate_ai_report
 from app.core.config import Settings, settings
 from app.db.seed import seed
 from app.files.models import File
-from app.reports.models import AiStatus, Report
+from app.reports.models import AiStatus, Report, ReportStatus
 from app.timeline.models import EventType, TimelineEvent
 from tests.images import JPEG
 
@@ -262,6 +262,49 @@ async def test_save_failure_marks_failed(
     versions = await db.scalars(select(AiReport.version).where(AiReport.report_id == report.id))
     assert list(versions) == [1]  # 저장하다 만 v2 는 롤백됨
     assert (await events(db, report))[-1] == EventType.AI_REPORT_FAILED
+
+
+async def test_regeneration_discarded_when_done(
+    bearer_headers, client, db, generator, storage, seeded
+):
+    """다시 생성하는 동안 조치가 완료되면 결과를 버리고 완료 당시 버전(v1)을 유지한다."""
+    code = await submit(bearer_headers, client)
+    report = await reset_to_pending(db, code)
+    report.status = ReportStatus.DONE
+    report.title = "완료 당시 제목"
+    await db.commit()
+
+    await generate_ai_report(
+        report.id, session_factory=session_of(db), generator=generator, storage=storage
+    )
+
+    await db.refresh(report)
+    assert report.ai_status == AiStatus.SUCCEEDED
+    assert report.title == "완료 당시 제목"
+    versions = await db.scalars(select(AiReport.version).where(AiReport.report_id == report.id))
+    assert list(versions) == [1]
+    assert (await events(db, report))[-1] == EventType.AI_REPORT_GENERATED  # v1 이벤트뿐
+    assert (await events(db, report)).count(EventType.AI_REPORT_GENERATED) == 1
+
+
+async def test_first_generation_saved_even_when_done(
+    bearer_headers, client, db, generator, storage, seeded
+):
+    """첫 생성은 조치가 먼저 완료됐어도 저장한다 (버리면 AI 보고서가 영영 없다)."""
+    code = await submit(bearer_headers, client)
+    report = await reset_to_pending(db, code)
+    await db.execute(delete(AiReport).where(AiReport.report_id == report.id))
+    report.status = ReportStatus.DONE
+    await db.commit()
+
+    await generate_ai_report(
+        report.id, session_factory=session_of(db), generator=generator, storage=storage
+    )
+
+    await db.refresh(report)
+    assert report.ai_status == AiStatus.SUCCEEDED
+    versions = await db.scalars(select(AiReport.version).where(AiReport.report_id == report.id))
+    assert list(versions) == [1]
 
 
 async def test_read_failure_marks_failed(bearer_headers, client, db, generator, storage, seeded):
