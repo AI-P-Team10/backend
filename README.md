@@ -21,7 +21,9 @@
 | 추가 정보 요청 | 관리자 요청 → 작업자 답변 (사진·설명), 다시 생성할 때 AI 입력에 포함 | ✅ |
 | 로그인·로그아웃 | 이메일·비밀번호 로그인, JWT Bearer 인증, 클라이언트 로그아웃 | ✅ |
 | 위치·설비 | 로그인 사용자의 사업장 기준 조회 | ✅ |
-| 사용자, 대시보드, 조치 기록 | | ⬜ |
+| 내 정보 | 프로필 조회, 연락처·알림 설정 수정, 작업자 홈 요약 | ✅ |
+| 관리자 대시보드 | 상태별 건수, 최근 제보, 확인이 필요한 건수, 일별 접수 현황 | ✅ |
+| 현장 조치·완료 보고서 | 조치 기록 임시 저장(처리 중)·완료 저장(완료), 완료 보고서 조회 | ✅ |
 
 ## 기술 스택
 
@@ -109,6 +111,11 @@ uv run fastapi dev app/main.py
 | POST | `/auth/login` | 이메일·비밀번호로 로그인하고 `token`, `user` 반환 |
 | POST | `/auth/logout` | Bearer 인증 후 `200 {}` 반환 |
 | GET | `/locations`, `/equipment?location_id={id}` | 로그인 사용자의 사업장 위치·설비 조회 |
+| GET | `/me` | 내 정보 조회 |
+| PATCH | `/me` | 내 정보 수정 (연락처, 알림 설정) |
+| GET | `/me/summary` | 작업자 홈 요약 (작업자, 상태별 건수, 최근 제보) |
+| GET | `/dashboard/summary` | 관리자 대시보드 요약 (관리자, 상태별 건수, 최근 제보, 확인이 필요한 건수) |
+| GET | `/dashboard/daily?days=7` | 관리자 대시보드 일별 접수 현황 (관리자, `days` 1~31) |
 | POST | `/files` | 사진 업로드 (multipart) |
 | GET | `/files/{id}?exp=&sig=` | 사진 보기 (서명 URL, 인증 헤더 없이 `<img src>`에 사용) |
 | POST | `/reports` | 제보 제출 (작업자) |
@@ -125,6 +132,8 @@ uv run fastapi dev app/main.py
 | GET | `/info-requests/{id}` | 추가 정보 요청 보기 |
 | POST | `/info-requests/{id}/responses` | 추가 정보 보내기 (요청받은 작업자, 사진 0~5장 + 설명) |
 | GET | `/info-responses/{id}` | 추가 제출 내용 (추가 사진 포함) |
+| PUT | `/reports/{id}/action` | 현장 조치 기록 저장 (관리자, `is_draft: true`면 처리 중, `false`면 완료로 바꾸고 열린 추가 정보 요청을 닫음) |
+| GET | `/reports/{id}/final-report` | 완료 보고서 (관리자, 완료된 제보만) |
 | GET | `/health`, `/health/db`, `/health/ai` | 상태 확인 |
 
 공통 형식
