@@ -14,6 +14,7 @@ from app.ai_reports.service import generate_ai_report, pending_report_ids
 from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
+from app.dashboard.router import router as dashboard_router
 from app.db.session import SessionLocal
 from app.files.router import router as files_router
 from app.files.service import delete_orphan_files
@@ -99,5 +100,6 @@ api_router.include_router(files_router)
 api_router.include_router(ai_reports_router)
 api_router.include_router(info_requests_router)
 api_router.include_router(users_router)
+api_router.include_router(dashboard_router)
 
 app.include_router(api_router)
