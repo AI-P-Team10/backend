@@ -17,7 +17,7 @@ from app.files.models import File
 from app.reports.models import AiStatus, Report
 from app.timeline.models import EventType, TimelineEvent
 
-WORKER = {"X-User-Id": "1"}
+WORKER_ID = 1
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 
 
@@ -26,15 +26,17 @@ async def seeded(db):
     await seed(db)
 
 
-async def submit(client) -> str:
+async def submit(bearer_headers, client) -> str:
     photo = (
         await client.post(
-            "/api/v1/files", headers=WORKER, files={"file": ("p.jpg", JPEG, "image/jpeg")}
+            "/api/v1/files",
+            headers=bearer_headers(WORKER_ID),
+            files={"file": ("p.jpg", JPEG, "image/jpeg")},
         )
     ).json()["id"]
     res = await client.post(
         "/api/v1/reports",
-        headers=WORKER,
+        headers=bearer_headers(WORKER_ID),
         json={
             "file_ids": [photo],
             "location": "A동 / 생산 1구역",
@@ -54,8 +56,8 @@ async def events(db, report: Report) -> list[EventType]:
     return [e.type for e in rows]
 
 
-async def test_ai_report_generated_after_submit(client, db, generator, seeded):
-    code = await submit(client)
+async def test_ai_report_generated_after_submit(bearer_headers, client, db, generator, seeded):
+    code = await submit(bearer_headers, client)
 
     report = await db.scalar(select(Report).where(Report.code == code))
     assert report.ai_status == AiStatus.SUCCEEDED
@@ -75,16 +77,16 @@ async def test_ai_report_generated_after_submit(client, db, generator, seeded):
 
     assert await events(db, report) == [EventType.SUBMITTED, EventType.AI_REPORT_GENERATED]
 
-    detail = (await client.get(f"/api/v1/reports/{code}", headers=WORKER)).json()
+    detail = (await client.get(f"/api/v1/reports/{code}", headers=bearer_headers(WORKER_ID))).json()
     assert detail["ai_status"] == "succeeded"
     assert detail["latest_ai_report"]["version"] == 1
     assert detail["times"]["ai_generated_at"] is not None
 
 
-async def test_ai_report_failure_recorded(client, db, generator, seeded):
+async def test_ai_report_failure_recorded(bearer_headers, client, db, generator, seeded):
     generator.error = "VLM 응답 시간 초과 (180초)"
 
-    code = await submit(client)
+    code = await submit(bearer_headers, client)
 
     report = await db.scalar(select(Report).where(Report.code == code))
     assert report.ai_status == AiStatus.FAILED
@@ -94,8 +96,8 @@ async def test_ai_report_failure_recorded(client, db, generator, seeded):
     assert await events(db, report) == [EventType.SUBMITTED, EventType.AI_REPORT_FAILED]
 
 
-async def test_missing_photo_file_fails_generation(client, db, storage, seeded):
-    code = await submit(client)
+async def test_missing_photo_file_fails_generation(bearer_headers, client, db, storage, seeded):
+    code = await submit(bearer_headers, client)
     # 이미 생성된 제보를 pending 으로 되돌리고 사진 파일을 지운 뒤 다시 생성
 
     report = await db.scalar(select(Report).where(Report.code == code))
@@ -166,8 +168,10 @@ def session_of(db):
     return session
 
 
-async def test_save_failure_marks_failed(client, db, generator, storage, seeded, monkeypatch):
-    code = await submit(client)
+async def test_save_failure_marks_failed(
+    bearer_headers, client, db, generator, storage, seeded, monkeypatch
+):
+    code = await submit(bearer_headers, client)
     report = await reset_to_pending(db, code)
 
     real_add_event = ai_service.add_event
@@ -191,8 +195,8 @@ async def test_save_failure_marks_failed(client, db, generator, storage, seeded,
     assert (await events(db, report))[-1] == EventType.AI_REPORT_FAILED
 
 
-async def test_read_failure_marks_failed(client, db, generator, storage, seeded):
-    code = await submit(client)
+async def test_read_failure_marks_failed(bearer_headers, client, db, generator, storage, seeded):
+    code = await submit(bearer_headers, client)
     report = await reset_to_pending(db, code)
     opened = 0
 

@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_FILE_URL_SECRET = "dev-only-file-url-secret"
@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # 사진 서명 URL. 배포 환경에서는 반드시 긴 무작위 값으로 바꾼다.
     FILE_URL_SECRET: str = DEV_FILE_URL_SECRET
     FILE_URL_TTL_SECONDS: int = 3600  # 서명 URL 유효 시간 (실제로는 1~2배 사이)
+
+    # JWT 발급과 검증에 사용하는 별도의 서명 키
+    JWT_SECRET: SecretStr | None = None
 
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"

@@ -11,7 +11,7 @@ from app.db.seed import seed
 from app.files.models import File
 from app.files.service import detect_image_mime, file_url
 
-WORKER = {"X-User-Id": "1"}  # 김현장 (R-001 제보자)
+WORKER_ID = 1  # 김현장 (R-001 제보자)
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
@@ -37,9 +37,11 @@ def test_detect_image_mime_rejects_non_image():
     assert detect_image_mime(b"") is None
 
 
-async def test_upload_file(client, db, storage, seeded):
+async def test_upload_file(bearer_headers, client, db, storage, seeded):
     res = await client.post(
-        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("photo.jpg", JPEG, "image/jpeg")},
     )
 
     assert res.status_code == 201
@@ -55,37 +57,43 @@ async def test_upload_file(client, db, storage, seeded):
     assert await storage.read(file.path) == JPEG
 
 
-async def test_upload_uses_signature_not_content_type(client, seeded):
+async def test_upload_uses_signature_not_content_type(bearer_headers, client, seeded):
     res = await client.post(
-        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", PNG, "image/jpeg")}
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("photo.jpg", PNG, "image/jpeg")},
     )
 
     assert res.status_code == 201
     assert res.json()["mime"] == "image/png"
 
 
-async def test_upload_unsupported_file(client, seeded):
+async def test_upload_unsupported_file(bearer_headers, client, seeded):
     res = await client.post(
-        "/api/v1/files", headers=WORKER, files={"file": ("a.jpg", b"not an image", "image/jpeg")}
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("a.jpg", b"not an image", "image/jpeg")},
     )
 
     assert res.status_code == 415
     assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
 
 
-async def test_upload_too_large(client, seeded, monkeypatch):
+async def test_upload_too_large(bearer_headers, client, seeded, monkeypatch):
     monkeypatch.setattr(settings, "MAX_UPLOAD_SIZE", 50)
 
     res = await client.post(
-        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("photo.jpg", JPEG, "image/jpeg")},
     )
 
     assert res.status_code == 413
     assert res.json()["error"]["code"] == "FILE_TOO_LARGE"
 
 
-async def test_upload_without_file(client, seeded):
-    res = await client.post("/api/v1/files", headers=WORKER)
+async def test_upload_without_file(bearer_headers, client, seeded):
+    res = await client.post("/api/v1/files", headers=bearer_headers(WORKER_ID))
 
     assert res.status_code == 400
     assert res.json()["error"]["code"] == "VALIDATION_ERROR"
@@ -100,15 +108,17 @@ async def test_upload_requires_login(client, seeded):
 # ── 사진 보기 (서명 URL) ──────────────────────────────────
 
 
-async def _upload(client) -> dict:
+async def _upload(bearer_headers, client) -> dict:
     res = await client.post(
-        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("photo.jpg", JPEG, "image/jpeg")},
     )
     return res.json()
 
 
-async def test_view_file_with_signed_url_without_login(client, seeded):
-    uploaded = await _upload(client)
+async def test_view_file_with_signed_url_without_login(bearer_headers, client, seeded):
+    uploaded = await _upload(bearer_headers, client)
 
     # 응답의 url 앞에 /api/v1 만 붙여서 요청한다. 인증 헤더 없음 (<img src> 와 같은 상황)
     res = await client.get(f"/api/v1{uploaded['url']}")
@@ -126,8 +136,8 @@ def test_signed_url_is_stable_within_ttl_window():
     assert file_url(1, now=base + 1) != file_url(1, now=base + ttl + 1)
 
 
-async def test_tampered_signature_rejected(client, seeded):
-    uploaded = await _upload(client)
+async def test_tampered_signature_rejected(bearer_headers, client, seeded):
+    uploaded = await _upload(bearer_headers, client)
     other_id = uploaded["id"] + 1
     # 다른 파일 id 에 같은 서명을 붙여도 통과하면 안 된다
     tampered = uploaded["url"].replace(f"/files/{uploaded['id']}?", f"/files/{other_id}?")
@@ -138,8 +148,8 @@ async def test_tampered_signature_rejected(client, seeded):
     assert res.json()["error"]["code"] == "FORBIDDEN"
 
 
-async def test_expired_url_rejected(client, seeded):
-    uploaded = await _upload(client)
+async def test_expired_url_rejected(bearer_headers, client, seeded):
+    uploaded = await _upload(bearer_headers, client)
     # 과거 시각 기준으로 만든 주소 = 이미 만료된 주소 (서명 자체는 올바름)
     expired = file_url(uploaded["id"], now=time.time() - 3 * settings.FILE_URL_TTL_SECONDS)
 
@@ -148,8 +158,8 @@ async def test_expired_url_rejected(client, seeded):
     assert res.status_code == 403
 
 
-async def test_missing_signature_rejected(client, seeded):
-    uploaded = await _upload(client)
+async def test_missing_signature_rejected(bearer_headers, client, seeded):
+    uploaded = await _upload(bearer_headers, client)
 
     res = await client.get(f"/api/v1/files/{uploaded['id']}")
 
@@ -172,12 +182,12 @@ async def test_file_missing_in_storage(client, db, seeded):
     assert res.status_code == 404
 
 
-async def test_report_detail_photo_url_is_viewable(client, db, storage, seeded):
+async def test_report_detail_photo_url_is_viewable(bearer_headers, client, db, storage, seeded):
     # 제보 상세가 내려준 사진 주소로 바로 볼 수 있어야 한다 (권한 검사는 상세 API 에서)
     photo = await db.scalar(select(File).where(File.path == "seed/report-1.jpg"))
     await storage.save(photo.path, JPEG)
 
-    detail = (await client.get("/api/v1/reports/R-001", headers=WORKER)).json()
+    detail = (await client.get("/api/v1/reports/R-001", headers=bearer_headers(WORKER_ID))).json()
     res = await client.get(f"/api/v1{detail['photo']['url']}")
 
     assert res.status_code == 200
@@ -193,11 +203,11 @@ def make_heic() -> bytes:
     return out.getvalue()
 
 
-async def test_heic_upload_is_stored_as_jpeg(client, db, storage, seeded):
+async def test_heic_upload_is_stored_as_jpeg(bearer_headers, client, db, storage, seeded):
     """아이폰 HEIC 는 크롬 등 브라우저 <img> 에서 안 보여서 JPEG 로 바꿔 저장한다."""
     res = await client.post(
         "/api/v1/files",
-        headers=WORKER,
+        headers=bearer_headers(WORKER_ID),
         files={"file": ("IMG_0001.heic", make_heic(), "image/heic")},
     )
 
@@ -213,17 +223,19 @@ async def test_heic_upload_is_stored_as_jpeg(client, db, storage, seeded):
         assert img.format == "JPEG" and img.size == (40, 30)
 
 
-async def test_broken_heic_rejected(client, seeded):
+async def test_broken_heic_rejected(bearer_headers, client, seeded):
     res = await client.post(
-        "/api/v1/files", headers=WORKER, files={"file": ("x.heic", HEIC, "image/heic")}
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("x.heic", HEIC, "image/heic")},
     )
 
     assert res.status_code == 415
     assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
 
 
-async def test_non_ascii_signature_rejected_not_500(client, seeded):
-    uploaded = await _upload(client)
+async def test_non_ascii_signature_rejected_not_500(bearer_headers, client, seeded):
+    uploaded = await _upload(bearer_headers, client)
 
     res = await client.get(f"/api/v1/files/{uploaded['id']}?exp=9999999999&sig=한글")
 

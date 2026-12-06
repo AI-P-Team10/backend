@@ -1,72 +1,250 @@
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+
+import jwt
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.dependencies import CurrentUser, ManagerUser
+from app.auth.dependencies import CurrentUser, ManagerUser, WorkerUser
+from app.auth.service import password_hasher
+from app.core.config import Settings
 from app.core.errors import register_exception_handlers
 from app.db.session import get_db
-from app.users.models import User, UserRole
+from app.users.models import Site, User, UserRole
+
+TEST_SECRET = "auth-tests-only-secret-with-at-least-32-bytes"
+PASSWORD = "auth-test-password"
+LOGIN = "/api/v1/auth/login"
+LOGOUT = "/api/v1/auth/logout"
 
 dummy_app = FastAPI()
 register_exception_handlers(dummy_app)
 
 
 @dummy_app.get("/me")
-async def me(user: CurrentUser):
-    return {"id": user.id, "role": user.role}
-
-
-@dummy_app.get("/manager-only")
-async def manager_only(user: ManagerUser):
+async def me(user: CurrentUser) -> dict[str, int]:
     return {"id": user.id}
 
 
+@dummy_app.get("/manager-only")
+async def manager_only(user: ManagerUser) -> dict[str, int]:
+    return {"id": user.id}
+
+
+@dummy_app.get("/worker-only")
+async def worker_only(user: WorkerUser) -> dict[str, int]:
+    return {"id": user.id}
+
+
+@pytest.fixture(autouse=True)
+def jwt_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JWT_SECRET", TEST_SECRET)
+    monkeypatch.setattr("app.auth.tokens.settings", Settings())
+
+
+@pytest.fixture(scope="module")
+def test_password_hash() -> str:
+    return password_hasher.hash(PASSWORD)
+
+
 @pytest.fixture
-async def users(db):
-    worker = User(email="w@test.kr", password_hash="x", name="김현장", role=UserRole.WORKER)
-    manager = User(email="m@test.kr", password_hash="x", name="김관리", role=UserRole.MANAGER)
-    db.add_all([worker, manager])
+async def users(db: AsyncSession, test_password_hash: str) -> dict[str, User]:
+    site = Site(name="Site A")
+    db.add(site)
     await db.flush()
-    return worker, manager
+    users = {
+        "worker": User(
+            email="worker@example.com",
+            password_hash=test_password_hash,
+            name="Worker",
+            role=UserRole.WORKER,
+            site_id=site.id,
+            team="Operations",
+        ),
+        "manager": User(
+            email="manager@example.com",
+            password_hash=test_password_hash,
+            name="Manager",
+            role=UserRole.MANAGER,
+            site_id=site.id,
+        ),
+        "unset": User(
+            email="unset@example.com",
+            password_hash="!seed-password-not-set",
+            name="Unset",
+            role=UserRole.WORKER,
+        ),
+    }
+    db.add_all(users.values())
+    await db.flush()
+    return users
 
 
 @pytest.fixture
-async def auth_client(db):
-    async def override_get_db():
+async def auth_client(db: AsyncSession) -> AsyncIterator[AsyncClient]:
+    async def override_get_db() -> AsyncIterator[AsyncSession]:
         yield db
 
     dummy_app.dependency_overrides[get_db] = override_get_db
-    async with AsyncClient(transport=ASGITransport(app=dummy_app), base_url="http://test") as c:
-        yield c
+    async with AsyncClient(
+        transport=ASGITransport(app=dummy_app), base_url="http://test"
+    ) as client:
+        yield client
     dummy_app.dependency_overrides.clear()
 
 
-async def test_missing_header_is_401(auth_client):
-    res = await auth_client.get("/me")
-    assert res.status_code == 401
-    assert res.json()["error"]["code"] == "UNAUTHORIZED"
+async def login_token(client: AsyncClient, user: User) -> str:
+    response = await client.post(LOGIN, json={"email": user.email, "password": PASSWORD})
+    assert response.status_code == 200
+    return response.json()["token"]
 
 
-async def test_unknown_user_is_401(auth_client, users):
-    res = await auth_client.get("/me", headers={"X-User-Id": "999999"})
-    assert res.status_code == 401
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
-async def test_current_user(auth_client, users):
-    worker, _ = users
-    res = await auth_client.get("/me", headers={"X-User-Id": str(worker.id)})
-    assert res.status_code == 200
-    assert res.json() == {"id": worker.id, "role": "worker"}
+@pytest.mark.parametrize("role", ["worker", "manager"])
+async def test_login(client: AsyncClient, users: dict[str, User], role: str) -> None:
+    user = users[role]
+    response = await client.post(LOGIN, json={"email": user.email, "password": PASSWORD})
+    assert response.status_code == 200
+    data = response.json()
+    assert set(data) == {"token", "user"}
+    assert data["user"] == {
+        "id": user.id,
+        "name": user.name,
+        "role": role,
+        "team": user.team,
+        "site": "Site A",
+    }
+    claims = jwt.decode(data["token"], TEST_SECRET, algorithms=["HS256"])
+    assert claims["sub"] == str(user.id)
+    assert 895 <= claims["exp"] - datetime.now(UTC).timestamp() <= 900
 
 
-async def test_worker_cannot_access_manager_api(auth_client, users):
-    worker, _ = users
-    res = await auth_client.get("/manager-only", headers={"X-User-Id": str(worker.id)})
-    assert res.status_code == 403
-    assert res.json()["error"]["code"] == "FORBIDDEN"
+@pytest.mark.parametrize(
+    ("email", "password"),
+    [
+        ("unknown@example.com", PASSWORD),
+        ("worker@example.com", "wrong-password"),
+        ("unset@example.com", PASSWORD),
+    ],
+)
+async def test_invalid_login(
+    client: AsyncClient, users: dict[str, User], email: str, password: str
+) -> None:
+    response = await client.post(LOGIN, json={"email": email, "password": password})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
 
 
-async def test_manager_can_access_manager_api(auth_client, users):
-    _, manager = users
-    res = await auth_client.get("/manager-only", headers={"X-User-Id": str(manager.id)})
-    assert res.status_code == 200
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"email": "worker@example.com"},
+        {"password": PASSWORD},
+        {"email": "not-an-email", "password": PASSWORD},
+        {"email": "worker@example.com", "password": 123},
+        {"email": "worker@example.com", "password": ""},
+    ],
+)
+async def test_invalid_login_body(client: AsyncClient, body: dict[str, object]) -> None:
+    response = await client.post(LOGIN, json=body)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_current_user(
+    client: AsyncClient, auth_client: AsyncClient, users: dict[str, User]
+) -> None:
+    user = users["worker"]
+    response = await auth_client.get("/me", headers=bearer(await login_token(client, user)))
+    assert response.status_code == 200
+    assert response.json() == {"id": user.id}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Basic abc"}, bearer("not-a-jwt")],
+)
+async def test_bad_authorization(auth_client: AsyncClient, headers: dict[str, str]) -> None:
+    response = await auth_client.get("/me", headers=headers)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+async def test_legacy_header_is_rejected(auth_client: AsyncClient, users: dict[str, User]) -> None:
+    response = await auth_client.get("/me", headers={"X-User-Id": str(users["worker"].id)})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize(
+    "case", ["tampered", "expired", "no_sub", "no_exp", "unknown_user", "wrong_algorithm"]
+)
+async def test_invalid_token(auth_client: AsyncClient, users: dict[str, User], case: str) -> None:
+    now = datetime.now(UTC)
+    claims = {"sub": str(users["worker"].id), "exp": now + timedelta(minutes=15)}
+    if case == "expired":
+        claims["exp"] = now - timedelta(seconds=1)
+    elif case == "no_sub":
+        del claims["sub"]
+    elif case == "no_exp":
+        del claims["exp"]
+    elif case == "unknown_user":
+        claims["sub"] = str(2**31 - 1)
+
+    algorithm = "HS384" if case == "wrong_algorithm" else "HS256"
+    key = TEST_SECRET + "0123456789" if algorithm == "HS384" else TEST_SECRET
+    token = jwt.encode(claims, key, algorithm=algorithm)
+    if case == "tampered":
+        message, signature = token.rsplit(".", 1)
+        first = "A" if signature[0] != "A" else "B"
+        token = f"{message}.{first}{signature[1:]}"
+
+    response = await auth_client.get("/me", headers=bearer(token))
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize(
+    ("role", "path"), [("worker", "/manager-only"), ("manager", "/worker-only")]
+)
+async def test_wrong_role(
+    client: AsyncClient, auth_client: AsyncClient, users: dict[str, User], role: str, path: str
+) -> None:
+    token = await login_token(client, users[role])
+    response = await auth_client.get(path, headers=bearer(token))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "FORBIDDEN"
+
+
+async def test_logout(client: AsyncClient, users: dict[str, User]) -> None:
+    token = await login_token(client, users["worker"])
+    for _ in range(2):
+        response = await client.post(LOGOUT, headers=bearer(token))
+        assert response.status_code == 200
+        assert response.json() == {}
+
+
+async def test_logout_requires_token(client: AsyncClient) -> None:
+    response = await client.post(LOGOUT)
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+async def test_jwt_and_signed_photo_url(client: AsyncClient, users: dict[str, User]) -> None:
+    headers = bearer(await login_token(client, users["worker"]))
+    locations = await client.get("/api/v1/locations", headers=headers)
+    assert locations.status_code == 200
+
+    photo = b"\xff\xd8\xff\xe0" + b"\x00" * 100
+    uploaded = await client.post(
+        "/api/v1/files", headers=headers, files={"file": ("photo.jpg", photo, "image/jpeg")}
+    )
+    assert uploaded.status_code == 201
+    downloaded = await client.get(f"/api/v1{uploaded.json()['url']}")
+    assert downloaded.status_code == 200
+    assert downloaded.content == photo

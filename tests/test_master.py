@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import pytest
@@ -19,7 +20,9 @@ class MasterData:
 
 
 @pytest.fixture
-async def master_data(db: AsyncSession) -> MasterData:
+async def master_data(
+    db: AsyncSession, bearer_headers: Callable[[int | None], dict[str, str]]
+) -> MasterData:
     site = Site(name="사업장 A")
     foreign_site = Site(name="사업장 B")
     empty_site = Site(name="사업장 C")
@@ -50,8 +53,8 @@ async def master_data(db: AsyncSession) -> MasterData:
     db.add_all([equipment, Equipment(location_id=foreign_location.id, name="외부 설비")])
     await db.flush()
     return MasterData(
-        headers={"X-User-Id": str(user.id)},
-        empty_site_headers={"X-User-Id": str(empty_site_user.id)},
+        headers=bearer_headers(user.id),
+        empty_site_headers=bearer_headers(empty_site_user.id),
         first_location_id=first_location.id,
         empty_location_id=empty_location.id,
         foreign_location_id=foreign_location.id,

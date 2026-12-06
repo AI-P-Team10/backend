@@ -1,25 +1,25 @@
-"""인증 의존성.
-
-[임시 인증] 로그인 API 완성 전까지 `X-User-Id` 헤더 값으로 사용자를 지정한다.
-로그인(JWT) 구현 시 get_current_user 의 *내부만* 교체한다. 이름과 반환 타입(User)은 유지.
-"""
+"""Bearer 인증 및 역할 의존성."""
 
 from typing import Annotated
 
-from fastapi import Depends, Header
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from app.auth.tokens import decode_access_token
 from app.core.errors import AppError, ErrorCode
 from app.db.session import DbSession
 from app.users.models import User, UserRole
 
+bearer = HTTPBearer(auto_error=False)
+
 
 async def get_current_user(
     db: DbSession,
-    x_user_id: Annotated[int | None, Header(description="[임시 인증] 사용자 ID")] = None,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> User:
-    if x_user_id is None:
+    if credentials is None:
         raise AppError(ErrorCode.UNAUTHORIZED, "로그인이 필요합니다.")
-    user = await db.get(User, x_user_id)
+    user = await db.get(User, decode_access_token(credentials.credentials))
     if user is None:
         raise AppError(ErrorCode.UNAUTHORIZED, "로그인이 필요합니다.")
     return user
