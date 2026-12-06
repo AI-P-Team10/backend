@@ -166,6 +166,7 @@ POST /reports          → 사진 연결 + 제보(ai_status=pending) + SUBMITTED
 ### AI 보고서 양식
 - `ai_reports.content`는 `app/ai_reports/schemas.py`의 **`AiReportContent`** 형태다. 저장 전에 반드시 이 스키마로 검증한다 (VLM 결과, 관리자 수정 모두).
 - 위험성 수준(`risk.level`)은 가능성 × 중대성으로 **서버가 계산**한다. VLM이나 클라이언트가 보낸 값을 쓰지 않는다.
+  - 근거가 부족하면(`photo_matches=false`이거나 사진 근거 관찰이 없음) 서버가 가능성을 한 단계 높인다 (`raise_risk_if_uncertain`, AI 생성에만 적용, 관리자 수정본에는 적용 안 함).
 - 보고 개요(위치·설비·일시·제보자)는 보고서 content에 넣지 않고 제보(reports) 값으로 보여준다.
 - 프롬프트는 `app/ai_reports/prompt.py`에 있다. 고치면 `PROMPT_VERSION`을 올린다.
 - 생성은 제보 제출 뒤 백그라운드에서 2단계로 한다 (`app/ai_reports/service.py`, `generator.py`).
