@@ -8,6 +8,8 @@
   3) 주소     제보 상세 등 사진을 보여주는 API가 권한 검사를 한 뒤 file_url(id) 로 서명 URL을 만든다
   4) 조회     GET /files/{id}?exp=&sig= (로그인 불필요)
        → 서명·만료만 확인하고 사진을 돌려준다. 프론트는 <img src> 에 그대로 넣으면 된다.
+  5) 정리     2)까지 가지 않은 사진(제출 취소 등)은 ORPHAN_FILE_TTL_HOURS 뒤에 지운다
+       (delete_orphan_files, main.py 에서 주기적으로 실행)
 
 즉 "누가 볼 수 있나"는 3)에서 결정되고, 4)는 그 주소를 받은 사람인지만 확인한다.
 """
@@ -15,14 +17,15 @@
 import hashlib
 import hmac
 import io
+import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import anyio
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -40,6 +43,8 @@ ALLOWED_IMAGE_TYPES = {
     "image/heic": ".heic",
 }
 register_heif_opener()  # Pillow 로 HEIC 를 열 수 있게
+
+logger = logging.getLogger(__name__)
 
 _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 
@@ -225,3 +230,43 @@ async def get_signed_file(
     if data is None:
         raise AppError(ErrorCode.NOT_FOUND, "저장소에서 파일을 찾을 수 없습니다.")
     return file, data
+
+
+# ── 정리 ──────────────────────────────────────────────────
+
+ORPHAN_CLEANUP_BATCH = 500  # 한 번에 지우는 최대 행 수 (남으면 다음 주기에)
+
+
+async def delete_orphan_files(db: AsyncSession, storage: Storage, *, now: datetime) -> int:
+    """올린 지 ORPHAN_FILE_TTL_HOURS 가 지났는데 어디에도 연결되지 않은 사진을 지운다.
+    지운 수를 돌려준다.
+
+    - DB 행을 먼저 지우고 commit 한 뒤 저장소 파일을 지운다. 반대 순서면 commit 이 실패했을 때
+      행은 남고 파일만 사라진다. 이 순서에서 실패하면 파일만 남는다 (화면에는 영향 없음).
+    - SKIP LOCKED: 지금 제보에 붙이고 있는 사진(get_attachable_files 가 잠근 행)은 건너뛴다.
+    """
+    cutoff = now - timedelta(hours=settings.ORPHAN_FILE_TTL_HOURS)
+    rows = (
+        await db.execute(
+            select(File.id, File.path)
+            .where(
+                File.report_id.is_(None),
+                File.info_response_id.is_(None),
+                File.action_id.is_(None),
+                File.created_at < cutoff,
+            )
+            .order_by(File.id)
+            .limit(ORPHAN_CLEANUP_BATCH)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    if not rows:
+        return 0
+    await db.execute(delete(File).where(File.id.in_([r.id for r in rows])))
+    await db.commit()
+    for row in rows:
+        try:
+            await storage.delete(row.path)
+        except Exception:
+            logger.exception("미연결 사진 파일 삭제 실패 (path=%s)", row.path)
+    return len(rows)
