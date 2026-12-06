@@ -185,6 +185,32 @@ async def get_attachable_files(db: AsyncSession, uploader: User, file_ids: list[
     return [found[i] for i in ids]
 
 
+def attach_files(
+    files: list[File],
+    *,
+    report_id: int | None = None,
+    info_response_id: int | None = None,
+    action_id: int | None = None,
+) -> None:
+    """get_attachable_files 로 확인한 사진을 제보 원본·추가 제출·조치 중 하나에 붙인다.
+    종류(kind)와 보낸 순서(sort_order)도 여기서 정한다. commit 은 호출한 쪽에서 한다."""
+    targets = [x for x in (report_id, info_response_id, action_id) if x is not None]
+    if len(targets) != 1:
+        raise ValueError("report_id, info_response_id, action_id 중 하나만 지정한다")
+    if report_id is not None:
+        kind = FileKind.ORIGINAL
+    elif info_response_id is not None:
+        kind = FileKind.ADDITIONAL
+    else:
+        kind = FileKind.ACTION
+    for order, file in enumerate(files):
+        file.report_id = report_id
+        file.info_response_id = info_response_id
+        file.action_id = action_id
+        file.kind = kind
+        file.sort_order = order
+
+
 # ── 조회 ──────────────────────────────────────────────────
 
 
@@ -214,6 +240,18 @@ async def get_info_response_photos(db: AsyncSession, info_response_id: int) -> l
         select(File)
         .where(File.info_response_id == info_response_id)
         .order_by(File.sort_order, File.id)
+    )
+    return list(rows)
+
+
+async def get_info_responses_photos(db: AsyncSession, info_response_ids: list[int]) -> list[File]:
+    """여러 추가 제출의 사진, 답변별로 보낸 순서대로 (AI 다시 생성 입력)."""
+    if not info_response_ids:
+        return []
+    rows = await db.scalars(
+        select(File)
+        .where(File.info_response_id.in_(info_response_ids))
+        .order_by(File.info_response_id, File.sort_order, File.id)
     )
     return list(rows)
 

@@ -9,8 +9,8 @@ from sqlalchemy import select
 
 from app.core.config import Settings, settings
 from app.db.seed import seed
-from app.files.models import File
-from app.files.service import delete_orphan_files, detect_image_mime, file_url
+from app.files.models import File, FileKind
+from app.files.service import attach_files, delete_orphan_files, detect_image_mime, file_url
 from app.reports.models import Report
 from tests.images import JPEG, PNG, WEBP
 
@@ -287,3 +287,16 @@ async def test_delete_orphan_files(client, db, storage, seeded):
     assert await db.get(File, new_id) is not None  # 아직 시간이 안 지남
     assert await db.get(File, linked_id) is not None  # 제보에 연결됨
     assert await delete_orphan_files(db, storage, now=now) == 0
+
+
+def test_attach_files_sets_kind_and_order():
+    files = [File(path="a"), File(path="b")]
+
+    attach_files(files, action_id=7)
+
+    assert [(f.action_id, f.kind, f.sort_order) for f in files] == [
+        (7, FileKind.ACTION, 0),
+        (7, FileKind.ACTION, 1),
+    ]
+    with pytest.raises(ValueError):
+        attach_files(files, report_id=1, action_id=7)

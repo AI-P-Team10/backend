@@ -18,8 +18,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
-from app.files.models import FileKind
-from app.files.service import file_url, get_attachable_files, get_info_response_photos
+from app.files.service import (
+    attach_files,
+    file_url,
+    get_attachable_files,
+    get_info_response_photos,
+)
 from app.info_requests.models import InfoRequest, InfoRequestStatus, InfoResponse
 from app.info_requests.schemas import (
     InfoRequestCreate,
@@ -149,10 +153,7 @@ async def create_response(
     )
     db.add(response)
     await db.flush()
-    for order, file in enumerate(files):
-        file.info_response_id = response.id
-        file.kind = FileKind.ADDITIONAL
-        file.sort_order = order
+    attach_files(files, info_response_id=response.id)
 
     request.status = InfoRequestStatus.ANSWERED
     request.answered_at = now
