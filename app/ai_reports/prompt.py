@@ -20,9 +20,22 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from app.ai_reports.generator import AdditionalInfo
 
-PROMPT_VERSION = "2026-12-04.2"
+PROMPT_VERSION = "2026-12-06.1"
 
 PHOTO_SYSTEM_PROMPT = """\
+너는 제조 현장 사진을 객관적으로 묘사하는 보조자다. 사진은 작업자가 안전 이상 상황을 제보하면서 찍은 것이다.
+사진에 실제로 보이는 것만 묘사해 photo_summary 에 쓴다. 장마다 아래 순서로 쓴다.
+1. 손상·이상 상태를 먼저 찾아 쓴다: 깨짐·부러짐·빠짐, 균열, 휨·변형, 마모, 부식·녹, 액체 누출·고임, 그을림, 느슨함·탈락, 덮개·방호장치 없음, 통로 막힘, 적재물 기울어짐 등.
+   같은 부품이 여러 개 반복되면(기어 이빨, 볼트, 난간 기둥, 적재 박스) 하나씩 비교해 모양이 다르거나 빠진 것을 찾고, 어디에 몇 개인지 쓴다.
+   이상이 보이지 않으면 '눈에 띄는 손상·이상은 보이지 않음'이라고 쓴다.
+2. 그다음 무엇이 있는지, 어떤 장소인지 쓴다.
+보이지 않는 것(물질명, 원인, 위치 이름, 설비 번호)은 쓰지 않는다. 사진 속 자·눈금으로 치수를 추정하지 않는다. 확실하지 않으면 '~로 보임'이라고 쓴다.
+현장 사진이 아니거나 무엇인지 알 수 없으면 그대로 쓴다. 예) 추상적인 파란 곡선 무늬 이미지로, 현장 사진으로 보이지 않음.
+사진이 여러 장이면 한 장도 빠뜨리지 않고 장마다 사용자 메시지에서 정한 머리말('1번 사진(제보): ...')로 시작해 1~3문장씩 묘사한다.
+문체는 개조식 명사형 종결(~있음, ~보임). 한국어로 쓴다.
+"""
+
+SYSTEM_PROMPT = """\
 너는 제조 현장 사진을 객관적으로 묘사하는 보조자다.
 사진에 실제로 보이는 것만 묘사해 photo_summary 에 쓴다: 어떤 장소인지, 무엇이 있는지, 어떤 상태인지.
 보이지 않는 것(물질명, 원인, 위치 이름, 설비 번호)은 쓰지 않는다. 확실하지 않으면 '~로 보임'이라고 쓴다.
@@ -38,6 +51,7 @@ SYSTEM_PROMPT = """\
 
 [근거]
 - [사진 묘사]: 사진만 보고 작성한 묘사. 사진 근거(source=photo)는 오직 여기에 있는 내용만 쓴다.
+  사진이 여러 장이면 '(제보)'는 처음 제보 사진, '(추가)'는 추가 제출 사진이다. 손상·이상 묘사는 observations 와 hazards 에 반드시 반영한다.
 - [제보 정보]: 작업자가 입력한 위치·설비·설명. 설명 내용은 source=description 이다.
 - [추가 제출]: 관리자가 추가 정보를 요청하고 작업자가 답한 내용 (있을 때만). 답변 내용도 source=description 이다. 추가로 보낸 사진은 [사진 묘사]에 함께 반영돼 있다.
   처음 설명과 추가 답변이 다르면 추가 답변을 더 최신 정보로 보고, 차이를 limitations 에 쓴다.
@@ -67,18 +81,30 @@ SYSTEM_PROMPT = """\
   severity    high: 사망·영구 장해·장기 휴업이 가능한 사고 (추락, 끼임, 화재·폭발, 유해물질 노출 등)
               medium: 치료가 필요한 부상
               low: 응급처치 수준의 경상
-  근거가 부족하면 한 단계 높게 판단하고 reason에 '정보 부족'을 밝힌다 (안전 쪽으로 판단).
+  정보 부족 규칙 (안전 쪽 판단): photo_matches 가 false 이거나, 사진에서 확인한 관찰(source=photo)이 하나도 없으면 근거가 부족한 것이다.
+  이때는 근거만으로 고른 likelihood 를 한 단계 높여(low→medium, medium→high) 쓰고, reason 을 '정보 부족으로 한 단계 높게 판단함'으로 시작한다.
+  사진에 파손·변형 등 설비 손상이 보이면 그 설비를 계속 쓸 때의 사고를 기준으로 판단한다.
 - immediate_actions: 관리자 확인 전에도 할 수 있는 조치 0~3개 (접근 통제, 작업 중지, 보호구 착용 등)
 - check_items: 관리자가 현장에서 확인할 사항 1~5개. 확인 방법이 드러나게 쓴다
 - limitations: 사진·설명만으로 알 수 없는 것. 없으면 null
 """
 
 
-def build_photo_prompt(image_count: int) -> str:
-    """1단계 사용자 메시지. 여러 장이면 장 수를 알려 빠뜨리지 않게 한다."""
-    if image_count > 1:
-        return f"사진 {image_count}장을 모두 묘사하라."
-    return "사진을 묘사하라."
+def build_photo_prompt(original_count: int, additional_count: int = 0) -> str:
+    """1단계 사용자 메시지. 장 수와 장마다 머리말을 정해 준다 (빠뜨리지 않고, 원본·추가 사진을 구분).
+    사진은 원본 original_count 장 다음에 추가 제출 additional_count 장 순서로 보낸다."""
+    total = original_count + additional_count
+    if total == 1:
+        return "사진을 묘사하라."
+    labels = [f"{n}번 사진(제보)" for n in range(1, original_count + 1)]
+    labels += [f"{n}번 사진(추가)" for n in range(original_count + 1, total + 1)]
+    lines = [f"사진 {total}장을 모두 묘사하라. 장마다 아래 머리말로 시작한다."]
+    if additional_count:
+        lines.append(
+            "(제보)는 처음 제보할 때 찍은 사진, (추가)는 관리자 요청으로 나중에 보낸 사진이다."
+        )
+    lines += [f"- {label}:" for label in labels]
+    return "\n".join(lines)
 
 
 def build_user_prompt(
@@ -88,6 +114,7 @@ def build_user_prompt(
     equipment: str | None,
     description: str,
     additional: Sequence["AdditionalInfo"] = (),
+    original_photo_count: int = 1,
 ) -> str:
     """2단계 사용자 메시지. 사진은 보내지 않고 1단계 묘사를 넣는다.
     추가 제출이 없으면 [추가 제출] 구역을 넣지 않는다."""
@@ -101,8 +128,10 @@ def build_user_prompt(
     ]
     if additional:
         parts.append("[추가 제출]\n")
+        next_photo = original_photo_count + 1  # 추가 사진 번호는 원본 사진 다음부터
         for n, info in enumerate(additional, start=1):
-            photos = f" (사진 {info.photo_count}장 추가)" if info.photo_count else ""
+            photos = _additional_photo_note(info, next_photo)
+            next_photo += info.photo_count
             parts.append(
                 f"{n}. 관리자 요청: {info.request}\n"
                 f"   작업자 답변: {info.response or '설명 없음'}{photos}\n"
@@ -110,3 +139,16 @@ def build_user_prompt(
         parts.append("\n")
     parts.append("위 근거로 보고서 초안을 작성하라.")
     return "".join(parts)
+
+
+def _additional_photo_note(info: "AdditionalInfo", first: int) -> str:
+    """답변에 붙은 사진이 [사진 묘사]의 몇 번 사진인지. 사진 수 제한으로 빠진 사진도 밝힌다."""
+    sent, total = info.photo_count, info.photo_count + info.photo_omitted
+    if total == 0:
+        return ""
+    if sent == 0:
+        return f" (사진 {total}장 추가, 사진 수 제한으로 분석하지 못함)"
+    numbers = f"{first}번 사진" if sent == 1 else f"{first}~{first + sent - 1}번 사진"
+    if info.photo_omitted:
+        return f" (사진 {total}장 중 {sent}장만 분석: {numbers})"
+    return f" (사진 {sent}장 추가: {numbers})"

@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     # 사진 서명 URL. 배포 환경에서는 반드시 긴 무작위 값으로 바꾼다.
     FILE_URL_SECRET: str = DEV_FILE_URL_SECRET
     FILE_URL_TTL_SECONDS: int = 3600  # 서명 URL 유효 시간 (실제로는 1~2배 사이)
+    # 올렸지만 제보·추가 제출·조치에 연결되지 않은 사진은 이 시간이 지나면 지운다 (제출 취소 등)
+    ORPHAN_FILE_TTL_HOURS: int = 24
+    ORPHAN_FILE_CLEANUP_INTERVAL_SECONDS: int = (
+        3600  # 정리 주기. 서버 시작 때 한 번 하고 이 간격으로
+    )
 
     # JWT 발급과 검증에 사용하는 별도의 서명 키
     JWT_SECRET: SecretStr | None = None
@@ -34,8 +39,18 @@ class Settings(BaseSettings):
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen3-vl:8b-instruct"  # thinking 없는 버전 (JSON 출력 안정·빠름)
-    OLLAMA_TIMEOUT_SECONDS: int = 180  # 보고서 1건 생성 제한 시간 (M4 16GB 기준 약 45초)
+    # VLM 호출 1번(사진 묘사 또는 보고서 작성)의 제한 시간. M4 16GB 8b 기준 한 번에 약 20초
+    OLLAMA_TIMEOUT_SECONDS: int = 120
+    # 응답 형식(JSON)이 어긋났을 때 다시 시도하는 횟수. 시간 초과·접속 실패는 다시 시도하지 않는다
+    AI_FORMAT_RETRIES: int = 1
+    # 제보 1건 생성 전체 제한 시간. 0 이면 OLLAMA_TIMEOUT_SECONDS × 2 (두 단계를 한 번씩).
+    # 한 번에 한 건씩 생성하므로, 한 건이 오래 걸리면 뒤의 제보가 모두 기다린다
+    AI_TOTAL_TIMEOUT_SECONDS: int = 0
     AI_IMAGE_MAX_SIDE: int = 1024  # VLM 에 보내는 사진 긴 변 (원본은 그대로 보관)
+
+    @property
+    def ai_total_timeout(self) -> int:
+        return self.AI_TOTAL_TIMEOUT_SECONDS or self.OLLAMA_TIMEOUT_SECONDS * 2
 
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":

@@ -2,12 +2,14 @@
 
 전체 흐름
   1) 업로드   POST /files (로그인 필요)
-       → 형식·크기 검사 → 저장소에 저장 → files 행 생성 (아직 어떤 제보에도 연결 안 됨)
+       → 형식·크기 검사, 디코딩 확인 → 저장소에 저장 → files 행 생성 (아직 어떤 제보에도 연결 안 됨)
        → { id, url } 반환
   2) 연결     POST /reports 등에서 file_ids 를 받아 files.report_id 등을 채운다 (각 API 담당)
   3) 주소     제보 상세 등 사진을 보여주는 API가 권한 검사를 한 뒤 file_url(id) 로 서명 URL을 만든다
   4) 조회     GET /files/{id}?exp=&sig= (로그인 불필요)
        → 서명·만료만 확인하고 사진을 돌려준다. 프론트는 <img src> 에 그대로 넣으면 된다.
+  5) 정리     2)까지 가지 않은 사진(제출 취소 등)은 ORPHAN_FILE_TTL_HOURS 뒤에 지운다
+       (delete_orphan_files, main.py 에서 주기적으로 실행)
 
 즉 "누가 볼 수 있나"는 3)에서 결정되고, 4)는 그 주소를 받은 사람인지만 확인한다.
 """
@@ -15,14 +17,15 @@
 import hashlib
 import hmac
 import io
+import logging
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import anyio
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -40,6 +43,8 @@ ALLOWED_IMAGE_TYPES = {
     "image/heic": ".heic",
 }
 register_heif_opener()  # Pillow 로 HEIC 를 열 수 있게
+
+logger = logging.getLogger(__name__)
 
 _HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 
@@ -91,6 +96,14 @@ def detect_image_mime(data: bytes) -> str | None:
     return None
 
 
+def check_image_decodes(data: bytes) -> None:
+    """사진을 끝까지 디코딩해 본다. 앞부분만 이미지처럼 생긴 깨진 파일은 여기서 예외가 난다.
+    verify()는 JPEG 끝이 잘린 파일을 통과시키므로 load()로 픽셀까지 읽는다.
+    픽셀 수가 지나치게 많은 사진(압축 폭탄)은 Pillow 가 DecompressionBombError 를 낸다."""
+    with Image.open(io.BytesIO(data)) as img:
+        img.load()
+
+
 def heic_to_jpeg(data: bytes) -> bytes:
     """HEIC(아이폰 기본 형식)를 JPEG 로 바꾼다. 크롬·엣지·파이어폭스는 <img> 로 HEIC 를 못 보여준다.
     EXIF 회전을 반영하고, 위치 정보 등 EXIF 는 버린다."""
@@ -117,6 +130,12 @@ async def create_file(db: AsyncSession, storage: Storage, *, uploader: User, dat
         except Exception as e:
             raise AppError(ErrorCode.UNSUPPORTED_FILE, "HEIC 사진을 읽을 수 없습니다.") from e
         mime = "image/jpeg"
+    else:
+        # 깨진 사진은 지금 거부한다. 그대로 두면 제보를 낸 뒤 AI 생성 단계에서야 실패한다
+        try:
+            await anyio.to_thread.run_sync(check_image_decodes, data)
+        except Exception as e:
+            raise AppError(ErrorCode.UNSUPPORTED_FILE, "사진 파일을 열 수 없습니다.") from e
 
     # 2. 저장소에 저장. 파일명은 원본 이름 대신 무작위 uuid (충돌·경로 조작 방지), 월별 폴더
     key = f"{datetime.now(KST):%Y/%m}/{uuid.uuid4().hex}{ALLOWED_IMAGE_TYPES[mime]}"
@@ -166,6 +185,32 @@ async def get_attachable_files(db: AsyncSession, uploader: User, file_ids: list[
     return [found[i] for i in ids]
 
 
+def attach_files(
+    files: list[File],
+    *,
+    report_id: int | None = None,
+    info_response_id: int | None = None,
+    action_id: int | None = None,
+) -> None:
+    """get_attachable_files 로 확인한 사진을 제보 원본·추가 제출·조치 중 하나에 붙인다.
+    종류(kind)와 보낸 순서(sort_order)도 여기서 정한다. commit 은 호출한 쪽에서 한다."""
+    targets = [x for x in (report_id, info_response_id, action_id) if x is not None]
+    if len(targets) != 1:
+        raise ValueError("report_id, info_response_id, action_id 중 하나만 지정한다")
+    if report_id is not None:
+        kind = FileKind.ORIGINAL
+    elif info_response_id is not None:
+        kind = FileKind.ADDITIONAL
+    else:
+        kind = FileKind.ACTION
+    for order, file in enumerate(files):
+        file.report_id = report_id
+        file.info_response_id = info_response_id
+        file.action_id = action_id
+        file.kind = kind
+        file.sort_order = order
+
+
 # ── 조회 ──────────────────────────────────────────────────
 
 
@@ -199,6 +244,18 @@ async def get_info_response_photos(db: AsyncSession, info_response_id: int) -> l
     return list(rows)
 
 
+async def get_info_responses_photos(db: AsyncSession, info_response_ids: list[int]) -> list[File]:
+    """여러 추가 제출의 사진, 답변별로 보낸 순서대로 (AI 다시 생성 입력)."""
+    if not info_response_ids:
+        return []
+    rows = await db.scalars(
+        select(File)
+        .where(File.info_response_id.in_(info_response_ids))
+        .order_by(File.info_response_id, File.sort_order, File.id)
+    )
+    return list(rows)
+
+
 async def get_signed_file(
     db: AsyncSession, storage: Storage, file_id: int, exp: int, sig: str
 ) -> tuple[File, bytes]:
@@ -211,3 +268,43 @@ async def get_signed_file(
     if data is None:
         raise AppError(ErrorCode.NOT_FOUND, "저장소에서 파일을 찾을 수 없습니다.")
     return file, data
+
+
+# ── 정리 ──────────────────────────────────────────────────
+
+ORPHAN_CLEANUP_BATCH = 500  # 한 번에 지우는 최대 행 수 (남으면 다음 주기에)
+
+
+async def delete_orphan_files(db: AsyncSession, storage: Storage, *, now: datetime) -> int:
+    """올린 지 ORPHAN_FILE_TTL_HOURS 가 지났는데 어디에도 연결되지 않은 사진을 지운다.
+    지운 수를 돌려준다.
+
+    - DB 행을 먼저 지우고 commit 한 뒤 저장소 파일을 지운다. 반대 순서면 commit 이 실패했을 때
+      행은 남고 파일만 사라진다. 이 순서에서 실패하면 파일만 남는다 (화면에는 영향 없음).
+    - SKIP LOCKED: 지금 제보에 붙이고 있는 사진(get_attachable_files 가 잠근 행)은 건너뛴다.
+    """
+    cutoff = now - timedelta(hours=settings.ORPHAN_FILE_TTL_HOURS)
+    rows = (
+        await db.execute(
+            select(File.id, File.path)
+            .where(
+                File.report_id.is_(None),
+                File.info_response_id.is_(None),
+                File.action_id.is_(None),
+                File.created_at < cutoff,
+            )
+            .order_by(File.id)
+            .limit(ORPHAN_CLEANUP_BATCH)
+            .with_for_update(skip_locked=True)
+        )
+    ).all()
+    if not rows:
+        return 0
+    await db.execute(delete(File).where(File.id.in_([r.id for r in rows])))
+    await db.commit()
+    for row in rows:
+        try:
+            await storage.delete(row.path)
+        except Exception:
+            logger.exception("미연결 사진 파일 삭제 실패 (path=%s)", row.path)
+    return len(rows)

@@ -148,6 +148,29 @@ class AiReportDraft(BaseModel):
     )
 
 
+UNCERTAIN_REASON = "정보 부족으로 한 단계 높게 판단함"
+_STEP_UP = {Level.LOW: Level.MEDIUM, Level.MEDIUM: Level.HIGH, Level.HIGH: Level.HIGH}
+
+
+def raise_risk_if_uncertain(draft: AiReportDraft) -> AiReportDraft:
+    """근거가 부족하면 발생 가능성을 한 단계 높인다 (안전 쪽 판단). 프롬프트에도 같은 규칙이 있지만
+    모델이 지키지 않는 경우가 있어 서버에서 보정한다.
+
+    근거 부족 = 사진이 설명과 다르거나(photo_matches=false), 사진에서 확인한 관찰이 하나도 없음.
+    모델이 이미 높였으면(reason 에 '정보 부족') 다시 높이지 않는다.
+    """
+    has_photo_evidence = any(o.source == EvidenceSource.PHOTO for o in draft.observations)
+    if (draft.photo_matches and has_photo_evidence) or "정보 부족" in draft.risk.reason:
+        return draft
+    risk = draft.risk.model_copy(
+        update={
+            "likelihood": _STEP_UP[draft.risk.likelihood],
+            "reason": f"{UNCERTAIN_REASON}. {draft.risk.reason}",
+        }
+    )
+    return draft.model_copy(update={"risk": risk})
+
+
 class AiReportContent(AiReportDraft):
     """저장되는 보고서 본문 = 1단계 사진 묘사 + 2단계 초안. 관리자 수정본도 이 형태로 검증한다."""
 

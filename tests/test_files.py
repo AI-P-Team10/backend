@@ -1,5 +1,6 @@
 import io
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from PIL import Image
@@ -8,14 +9,13 @@ from sqlalchemy import select
 
 from app.core.config import Settings, settings
 from app.db.seed import seed
-from app.files.models import File
-from app.files.service import detect_image_mime, file_url
+from app.files.models import File, FileKind
+from app.files.service import attach_files, delete_orphan_files, detect_image_mime, file_url
+from app.reports.models import Report
+from tests.images import JPEG, PNG, WEBP
 
 WORKER_ID = 1  # 김현장 (R-001 제보자)
 
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
-WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 100
 HEIC = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 100
 
 
@@ -77,6 +77,30 @@ async def test_upload_unsupported_file(bearer_headers, client, seeded):
 
     assert res.status_code == 415
     assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
+
+
+@pytest.mark.parametrize("data", [JPEG[:-40], JPEG[:4] + b"\x00" * 100, PNG[:20]])
+async def test_upload_broken_image_rejected(bearer_headers, client, seeded, data):
+    """앞부분(시그니처)만 맞고 내용이 깨진 사진은 업로드할 때 거부한다."""
+    res = await client.post(
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("photo.jpg", data, "image/jpeg")},
+    )
+
+    assert res.status_code == 415
+    assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
+
+
+async def test_upload_webp(bearer_headers, client, seeded):
+    res = await client.post(
+        "/api/v1/files",
+        headers=bearer_headers(WORKER_ID),
+        files={"file": ("photo.webp", WEBP, "image/webp")},
+    )
+
+    assert res.status_code == 201
+    assert res.json()["mime"] == "image/webp"
 
 
 async def test_upload_too_large(bearer_headers, client, seeded, monkeypatch):
@@ -250,3 +274,42 @@ def test_deploy_refuses_dev_file_url_secret():
 
     assert Settings(ENV="production", FILE_URL_SECRET="x" * 32).ENV == "production"
     assert Settings(ENV="local").FILE_URL_SECRET  # 로컬은 개발용 기본값 허용
+
+
+# ── 연결되지 않은 사진 정리 ─────────────────────────────────
+
+
+async def upload(bearer_headers, client) -> int:
+    return (await _upload(bearer_headers, client))["id"]
+
+
+async def test_delete_orphan_files(bearer_headers, client, db, storage, seeded):
+    old_id, new_id, linked_id = [await upload(bearer_headers, client) for _ in range(3)]
+    old, linked = await db.get(File, old_id), await db.get(File, linked_id)
+    now = datetime.now(UTC)
+    old.created_at = linked.created_at = now - timedelta(hours=settings.ORPHAN_FILE_TTL_HOURS + 1)
+    linked.report_id = (await db.scalar(select(Report).where(Report.code == "R-001"))).id
+    await db.commit()
+    old_path = old.path
+
+    assert await delete_orphan_files(db, storage, now=now) == 1
+
+    db.expunge_all()
+    assert await db.get(File, old_id) is None
+    assert await storage.read(old_path) is None
+    assert await db.get(File, new_id) is not None  # 아직 시간이 안 지남
+    assert await db.get(File, linked_id) is not None  # 제보에 연결됨
+    assert await delete_orphan_files(db, storage, now=now) == 0
+
+
+def test_attach_files_sets_kind_and_order():
+    files = [File(path="a"), File(path="b")]
+
+    attach_files(files, action_id=7)
+
+    assert [(f.action_id, f.kind, f.sort_order) for f in files] == [
+        (7, FileKind.ACTION, 0),
+        (7, FileKind.ACTION, 1),
+    ]
+    with pytest.raises(ValueError):
+        attach_files(files, report_id=1, action_id=7)

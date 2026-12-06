@@ -3,22 +3,26 @@
 import io
 from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 from PIL import Image
 from sqlalchemy import select
 
 import app.main as main
+from app.ai_reports import generator as generator_module
 from app.ai_reports import service as ai_service
-from app.ai_reports.generator import GenerationError, prepare_image
+from app.ai_reports.generator import GenerationError, OllamaReportGenerator, prepare_image
 from app.ai_reports.models import AiReport, AiReportSource
+from app.ai_reports.schemas import PhotoDescription
 from app.ai_reports.service import generate_ai_report
+from app.core.config import Settings, settings
 from app.db.seed import seed
 from app.files.models import File
 from app.reports.models import AiStatus, Report
 from app.timeline.models import EventType, TimelineEvent
+from tests.images import JPEG
 
 WORKER_ID = 1
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 
 
 @pytest.fixture
@@ -94,6 +98,71 @@ async def test_ai_report_failure_recorded(bearer_headers, client, db, generator,
     assert report.title == "배관 연결부 아래에 액체가 고여요."  # 임시 제목 유지
     assert await db.scalar(select(AiReport).where(AiReport.report_id == report.id)) is None
     assert await events(db, report) == [EventType.SUBMITTED, EventType.AI_REPORT_FAILED]
+
+
+async def test_slow_generation_times_out(
+    bearer_headers, client, db, generator, seeded, monkeypatch
+):
+    """한 건이 전체 제한 시간을 넘기면 실패로 끝내고 lock 을 놓는다 (뒤의 제보가 밀리지 않게)."""
+    monkeypatch.setattr(settings, "AI_TOTAL_TIMEOUT_SECONDS", 1)
+    generator.delay = 5
+
+    code = await submit(bearer_headers, client)
+
+    report = await db.scalar(select(Report).where(Report.code == code))
+    assert report.ai_status == AiStatus.FAILED
+    assert report.ai_error == "AI 보고서 생성 시간 초과 (1초)"
+    assert await events(db, report) == [EventType.SUBMITTED, EventType.AI_REPORT_FAILED]
+
+
+def test_total_timeout_defaults_to_two_steps():
+    assert Settings(OLLAMA_TIMEOUT_SECONDS=600).ai_total_timeout == 1200
+    assert (
+        Settings(OLLAMA_TIMEOUT_SECONDS=600, AI_TOTAL_TIMEOUT_SECONDS=300).ai_total_timeout == 300
+    )
+
+
+def ollama_stub(monkeypatch, reply):
+    """generator 모듈의 httpx.AsyncClient 를 가짜 응답으로 바꾸고 호출 횟수를 센다."""
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return reply(request)
+
+    real = httpx.AsyncClient
+
+    def client(**kwargs):
+        return real(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(generator_module.httpx, "AsyncClient", client)
+    return calls
+
+
+@pytest.mark.parametrize("retries", [0, 1, 2])
+async def test_format_error_retries_are_configurable(monkeypatch, retries):
+    calls = ollama_stub(
+        monkeypatch, lambda _: httpx.Response(200, json={"message": {"content": "{}"}})
+    )
+    gen = OllamaReportGenerator(
+        "http://ollama", "m", timeout=5, max_side=64, format_retries=retries
+    )
+
+    with pytest.raises(GenerationError, match="보고서 형식 오류"):
+        await gen._chat(PhotoDescription, [])
+    assert len(calls) == 1 + retries
+
+
+async def test_timeout_is_not_retried(monkeypatch):
+    def slow(request):
+        raise httpx.ReadTimeout("timeout", request=request)
+
+    calls = ollama_stub(monkeypatch, slow)
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64, format_retries=2)
+
+    with pytest.raises(GenerationError, match="시간 초과"):
+        await gen._chat(PhotoDescription, [])
+    assert len(calls) == 1
 
 
 async def test_missing_photo_file_fails_generation(bearer_headers, client, db, storage, seeded):

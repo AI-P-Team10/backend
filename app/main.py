@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +16,7 @@ from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.db.session import SessionLocal
 from app.files.router import router as files_router
+from app.files.service import delete_orphan_files
 from app.files.storage import get_storage
 from app.health.router import router as health_router
 from app.info_requests.router import router as info_requests_router
@@ -50,11 +52,28 @@ async def _resume_pending_ai_reports() -> None:
             logger.exception("AI 보고서 생성 재개 실패 (report_id=%s)", report_id)
 
 
+async def _cleanup_orphan_files_forever() -> None:
+    """제보에 연결되지 않은 업로드 사진을 서버 시작 때와 그 뒤 주기적으로 지운다."""
+    while True:
+        try:
+            async with SessionLocal() as db:
+                deleted = await delete_orphan_files(db, get_storage(), now=datetime.now(UTC))
+            if deleted:
+                logger.info("연결되지 않은 업로드 사진 %d개 삭제", deleted)
+        except Exception:
+            logger.exception("연결되지 않은 업로드 사진 정리 실패")
+        await asyncio.sleep(settings.ORPHAN_FILE_CLEANUP_INTERVAL_SECONDS)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    task = asyncio.create_task(_resume_pending_ai_reports())
+    tasks = [
+        asyncio.create_task(_resume_pending_ai_reports()),
+        asyncio.create_task(_cleanup_orphan_files_forever()),
+    ]
     yield
-    task.cancel()
+    for task in tasks:
+        task.cancel()
 
 
 # debug=True 면 Starlette 가 500 에러를 HTML 트레이스백으로 내려 공통 에러 형식이 깨진다.

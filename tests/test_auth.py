@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.errors import register_exception_handlers
 from app.db.session import get_db
 from app.users.models import Site, User, UserRole
+from tests.images import JPEG
 
 TEST_SECRET = "auth-tests-only-secret-with-at-least-32-bytes"
 PASSWORD = "auth-test-password"
@@ -240,11 +241,10 @@ async def test_jwt_and_signed_photo_url(client: AsyncClient, users: dict[str, Us
     locations = await client.get("/api/v1/locations", headers=headers)
     assert locations.status_code == 200
 
-    photo = b"\xff\xd8\xff\xe0" + b"\x00" * 100
     uploaded = await client.post(
-        "/api/v1/files", headers=headers, files={"file": ("photo.jpg", photo, "image/jpeg")}
+        "/api/v1/files", headers=headers, files={"file": ("photo.jpg", JPEG, "image/jpeg")}
     )
     assert uploaded.status_code == 201
     downloaded = await client.get(f"/api/v1{uploaded.json()['url']}")
     assert downloaded.status_code == 200
-    assert downloaded.content == photo
+    assert downloaded.content == JPEG

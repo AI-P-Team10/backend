@@ -3,6 +3,7 @@
 import pytest
 from sqlalchemy import select
 
+from app.ai_reports import service as ai_service
 from app.db.seed import SEED_PASSWORD_HASH, seed
 from app.reports.models import AiStatus, Report
 from app.timeline.models import EventType, TimelineEvent
@@ -493,6 +494,21 @@ async def test_regenerate_includes_additional_info(bearer_headers, client, db, g
             1,
         )
     ]
+
+
+async def test_regenerate_counts_only_photos_sent(
+    bearer_headers, client, db, generator, storage, monkeypatch
+):
+    """사진 수 제한으로 추가 사진이 빠지면 photo_count 는 실제로 보낸 수, 빠진 수는 따로 적는다."""
+    await seed(db, storage)
+    monkeypatch.setattr(ai_service, "MAX_IMAGES", 1)
+
+    await regenerate(bearer_headers, client, "R-001")
+
+    data = generator.calls[-1]
+    assert len(data.images) == 1  # 원본 1장만
+    assert data.original_photo_count == 1
+    assert [(a.photo_count, a.photo_omitted) for a in data.additional] == [(0, 1)]
 
 
 async def test_first_generation_has_no_additional_info(bearer_headers, client, generator, seeded):
