@@ -10,12 +10,10 @@ from app.core.config import Settings, settings
 from app.db.seed import seed
 from app.files.models import File
 from app.files.service import detect_image_mime, file_url
+from tests.images import JPEG, PNG, WEBP
 
 WORKER = {"X-User-Id": "1"}  # 김현장 (R-001 제보자)
 
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
-WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 100
 HEIC = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 100
 
 
@@ -71,6 +69,26 @@ async def test_upload_unsupported_file(client, seeded):
 
     assert res.status_code == 415
     assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
+
+
+@pytest.mark.parametrize("data", [JPEG[:-40], JPEG[:4] + b"\x00" * 100, PNG[:20]])
+async def test_upload_broken_image_rejected(client, seeded, data):
+    """앞부분(시그니처)만 맞고 내용이 깨진 사진은 업로드할 때 거부한다."""
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("photo.jpg", data, "image/jpeg")}
+    )
+
+    assert res.status_code == 415
+    assert res.json()["error"]["code"] == "UNSUPPORTED_FILE"
+
+
+async def test_upload_webp(client, seeded):
+    res = await client.post(
+        "/api/v1/files", headers=WORKER, files={"file": ("photo.webp", WEBP, "image/webp")}
+    )
+
+    assert res.status_code == 201
+    assert res.json()["mime"] == "image/webp"
 
 
 async def test_upload_too_large(client, seeded, monkeypatch):

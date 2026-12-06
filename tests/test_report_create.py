@@ -8,12 +8,11 @@ from app.files.models import File, FileKind
 from app.reports.models import Report
 from app.timeline.models import EventType, TimelineEvent
 from app.users.models import User, UserRole
+from tests.images import JPEG
 
 WORKER = {"X-User-Id": "1"}  # 김현장
 MANAGER = {"X-User-Id": "2"}  # 김관리
 OTHER_WORKER = {"X-User-Id": "3"}  # 이작업
-
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 
 
 @pytest.fixture

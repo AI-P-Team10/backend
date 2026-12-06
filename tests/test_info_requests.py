@@ -5,12 +5,12 @@ from app.db.seed import seed
 from app.info_requests.models import InfoRequest, InfoRequestStatus
 from app.info_requests.service import close_open_requests
 from app.reports.models import Report
+from tests.images import JPEG
 
 WORKER = {"X-User-Id": "1"}  # 김현장 (R-001, R-002, R-004 제보자)
 MANAGER = {"X-User-Id": "2"}  # 김관리
 OTHER_WORKER = {"X-User-Id": "3"}  # 이작업 (R-003 제보자)
 
-JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 100
 MESSAGE = "펌프 번호가 보이게 다시 찍어 주세요."
 
 
