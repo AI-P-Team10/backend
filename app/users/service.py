@@ -1,9 +1,17 @@
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.reports.models import Report, ReportStatus
 from app.users.models import Site, User
-from app.users.schemas import UserNotifyResponse, UserProfileResponse, UserProfileUpdate
+from app.users.schemas import (
+    UserNotifyResponse,
+    UserProfileResponse,
+    UserProfileUpdate,
+    UserSummaryCounts,
+    UserSummaryReport,
+    UserSummaryResponse,
+)
 
 
 async def get_profile(db: AsyncSession, user: User) -> UserProfileResponse:
@@ -47,3 +55,31 @@ async def update_profile(
         await db.commit()
 
     return await get_profile(db, user)
+
+
+async def get_summary(db: AsyncSession, user: User) -> UserSummaryResponse:
+    conditions = (Report.reporter_id == user.id, Report.is_draft.is_(False))
+    counts = await db.execute(
+        select(
+            func.count().filter(Report.status == ReportStatus.UNREVIEWED).label("unreviewed"),
+            func.count()
+            .filter(Report.status.in_((ReportStatus.REVIEWING, ReportStatus.IN_PROGRESS)))
+            .label("in_progress"),
+        ).where(*conditions)
+    )
+    recent = await db.execute(
+        select(
+            Report.code.label("id"),
+            Report.title,
+            Report.location_text.label("location"),
+            Report.status,
+            Report.created_at,
+        )
+        .where(*conditions)
+        .order_by(Report.created_at.desc(), Report.id.desc())
+        .limit(5)
+    )
+    return UserSummaryResponse(
+        counts=UserSummaryCounts.model_validate(counts.mappings().one()),
+        recent=[UserSummaryReport.model_validate(row) for row in recent.mappings()],
+    )

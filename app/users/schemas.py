@@ -2,7 +2,8 @@ from typing import Annotated
 
 from pydantic import ConfigDict, Field, StrictBool, StringConstraints
 
-from app.core.schemas import Schema, UserRef
+from app.core.schemas import KSTDatetime, Schema, UserRef
+from app.reports.models import ReportStatus
 from app.users.models import UserRole
 
 Phone = Annotated[
@@ -40,3 +41,21 @@ class UserProfileResponse(UserRef):
     site: str | None
     phone: str | None
     notify: UserNotifyResponse
+
+
+class UserSummaryCounts(Schema):
+    unreviewed: int
+    in_progress: int
+
+
+class UserSummaryReport(Schema):
+    id: str
+    title: str | None
+    location: str
+    status: ReportStatus
+    created_at: KSTDatetime
+
+
+class UserSummaryResponse(Schema):
+    counts: UserSummaryCounts
+    recent: list[UserSummaryReport]
