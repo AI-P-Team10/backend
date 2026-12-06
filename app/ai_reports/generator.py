@@ -23,7 +23,12 @@ from app.ai_reports.prompt import (
     build_photo_prompt,
     build_user_prompt,
 )
-from app.ai_reports.schemas import AiReportContent, AiReportDraft, PhotoDescription
+from app.ai_reports.schemas import (
+    AiReportContent,
+    AiReportDraft,
+    PhotoDescription,
+    raise_risk_if_uncertain,
+)
 from app.core.config import settings
 
 register_heif_opener()  # Pillow 로 HEIC(아이폰 사진)도 열 수 있게
@@ -41,7 +46,8 @@ class AdditionalInfo:
 
     request: str  # 관리자 요청 메시지
     response: str | None  # 작업자 답변 설명 (사진만 보냈으면 None)
-    photo_count: int  # 답변에 붙인 사진 수
+    photo_count: int  # 답변 사진 중 VLM 에 보낸 수
+    photo_omitted: int = 0  # 사진 수 제한(MAX_IMAGES)으로 보내지 못한 수
 
 
 @dataclass
@@ -51,6 +57,11 @@ class ReportInput:
     equipment: str | None
     description: str
     additional: list[AdditionalInfo] = field(default_factory=list)  # 추가 제출 (오래된 순)
+
+    @property
+    def original_photo_count(self) -> int:
+        """images 중 원본 사진 수. 나머지는 추가 제출 사진이다 (additional 순서대로)."""
+        return len(self.images) - sum(a.photo_count for a in self.additional)
 
 
 class ReportGenerator(Protocol):
@@ -101,7 +112,13 @@ class OllamaReportGenerator:
             PhotoDescription,
             [
                 {"role": "system", "content": PHOTO_SYSTEM_PROMPT},
-                {"role": "user", "content": build_photo_prompt(len(images)), "images": images},
+                {
+                    "role": "user",
+                    "content": build_photo_prompt(
+                        data.original_photo_count, len(images) - data.original_photo_count
+                    ),
+                    "images": images,
+                },
             ],
         )
         # ② 글만. 사진 근거는 ①의 묘사만 쓴다
@@ -117,12 +134,13 @@ class OllamaReportGenerator:
                         equipment=data.equipment,
                         description=data.description,
                         additional=data.additional,
+                        original_photo_count=data.original_photo_count,
                     ),
                 },
             ],
         )
         return AiReportContent.model_validate(
-            draft.model_dump() | {"photo_summary": photo.photo_summary}
+            raise_risk_if_uncertain(draft).model_dump() | {"photo_summary": photo.photo_summary}
         )
 
     async def _chat(self, schema: type[M], messages: list[dict]) -> M:

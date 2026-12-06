@@ -5,7 +5,14 @@ from sqlalchemy import select
 from app.ai_reports.generator import AdditionalInfo
 from app.ai_reports.models import AiReport
 from app.ai_reports.prompt import SYSTEM_PROMPT, build_photo_prompt, build_user_prompt
-from app.ai_reports.schemas import AccidentType, AiReportContent, AiReportDraft, Level, risk_level
+from app.ai_reports.schemas import (
+    AccidentType,
+    AiReportContent,
+    AiReportDraft,
+    Level,
+    raise_risk_if_uncertain,
+    risk_level,
+)
 from app.db.seed import seed
 
 H, M, L = Level.HIGH, Level.MEDIUM, Level.LOW
@@ -115,7 +122,7 @@ def test_user_prompt_contains_additional_info():
     assert (
         "[추가 제출]\n"
         "1. 관리자 요청: 배관 전체 사진을 추가해주세요.\n"
-        "   작업자 답변: 추가했어요. (사진 1장 추가)\n"
+        "   작업자 답변: 추가했어요. (사진 1장 추가: 2번 사진)\n"
         "2. 관리자 요청: 냄새가 나나요?\n"
         "   작업자 답변: 설명 없음\n"
     ) in prompt
@@ -135,4 +142,69 @@ async def test_seed_ai_reports_match_format(db):
 
 def test_photo_prompt_counts_images():
     assert build_photo_prompt(1) == "사진을 묘사하라."
-    assert build_photo_prompt(2) == "사진 2장을 모두 묘사하라."
+    assert build_photo_prompt(2) == (
+        "사진 2장을 모두 묘사하라. 장마다 아래 머리말로 시작한다.\n"
+        "- 1번 사진(제보):\n"
+        "- 2번 사진(제보):"
+    )
+
+
+def test_photo_prompt_marks_additional_photos():
+    prompt = build_photo_prompt(1, 2)
+
+    assert "사진 3장을 모두 묘사하라" in prompt
+    assert "- 1번 사진(제보):\n- 2번 사진(추가):\n- 3번 사진(추가):" in prompt
+    assert "(추가)는 관리자 요청으로" in prompt
+
+
+def test_user_prompt_numbers_and_omitted_additional_photos():
+    prompt = build_user_prompt(
+        photo_summary="...",
+        location="A동",
+        equipment=None,
+        description="액체가 고임",
+        original_photo_count=5,
+        additional=[
+            AdditionalInfo(request="a", response="b", photo_count=2),
+            AdditionalInfo(request="c", response="d", photo_count=1, photo_omitted=2),
+            AdditionalInfo(request="e", response="f", photo_count=0, photo_omitted=1),
+        ],
+    )
+
+    assert "작업자 답변: b (사진 2장 추가: 6~7번 사진)" in prompt
+    assert "작업자 답변: d (사진 3장 중 1장만 분석: 8번 사진)" in prompt
+    assert "작업자 답변: f (사진 1장 추가, 사진 수 제한으로 분석하지 못함)" in prompt
+
+
+def draft(**patch) -> AiReportDraft:
+    data = {k: v for k, v in VALID.items() if k != "photo_summary"}
+    return AiReportDraft.model_validate(data | patch)
+
+
+def test_risk_raised_when_photo_does_not_match():
+    d = draft(photo_matches=False, risk={"likelihood": "low", "severity": "high", "reason": "x"})
+
+    risk = raise_risk_if_uncertain(d).risk
+
+    assert risk.likelihood == "medium"
+    assert risk.level == "high"  # 위험성 수준도 다시 계산된다 (low×high=medium → medium×high=high)
+    assert risk.reason == "정보 부족으로 한 단계 높게 판단함. x"
+
+
+def test_risk_raised_when_no_photo_observation():
+    d = draft(
+        observations=[{"text": "액체가 고임", "source": "description", "certainty": "confirmed"}],
+        risk={"likelihood": "medium", "severity": "medium", "reason": "x"},
+    )
+
+    assert raise_risk_if_uncertain(d).risk.likelihood == "high"
+
+
+def test_risk_not_raised_twice_or_with_photo_evidence():
+    already = draft(
+        photo_matches=False, risk={"likelihood": "medium", "severity": "low", "reason": "정보 부족"}
+    )
+    enough = draft(risk={"likelihood": "low", "severity": "low", "reason": "x"})
+
+    assert raise_risk_if_uncertain(already).risk.likelihood == "medium"
+    assert raise_risk_if_uncertain(enough).risk.likelihood == "low"

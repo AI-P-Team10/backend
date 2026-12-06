@@ -145,15 +145,22 @@ async def _read_input(
         responses = await list_report_responses_with_request(db, report_id)
         extra_photos = await get_info_responses_photos(db, [r.id for r, _ in responses])
 
-        additional = [
-            AdditionalInfo(
-                request=message,
-                response=response.description,
-                photo_count=sum(1 for f in extra_photos if f.info_response_id == response.id),
+        # 원본 사진을 먼저 넣고 남는 자리만큼 추가 사진을 넣는다 (오래된 답변부터).
+        # 답변마다 실제로 보낸 수와 빠진 수를 따로 적어서 프롬프트의 사진 번호가 맞게 한다
+        paths = [p.path for p in photos[:MAX_IMAGES]]
+        additional = []
+        for response, message in responses:
+            mine = [f for f in extra_photos if f.info_response_id == response.id]
+            sent = mine[: MAX_IMAGES - len(paths)]
+            paths += [f.path for f in sent]
+            additional.append(
+                AdditionalInfo(
+                    request=message,
+                    response=response.description,
+                    photo_count=len(sent),
+                    photo_omitted=len(mine) - len(sent),
+                )
             )
-            for response, message in responses
-        ]
-        paths = [p.path for p in photos] + [f.path for f in extra_photos]
         data = ReportInput(
             images=[],
             location=report.location_text,
@@ -161,7 +168,7 @@ async def _read_input(
             description=report.description,
             additional=additional,
         )
-        return data, paths[:MAX_IMAGES]
+        return data, paths
 
 
 async def _save_result(
