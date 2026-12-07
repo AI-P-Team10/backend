@@ -47,6 +47,15 @@ class Settings(BaseSettings):
     # 한 번에 한 건씩 생성하므로, 한 건이 오래 걸리면 뒤의 제보가 모두 기다린다
     AI_TOTAL_TIMEOUT_SECONDS: int = 0
     AI_IMAGE_MAX_SIDE: int = 1024  # VLM 에 보내는 사진 긴 변 (원본은 그대로 보관)
+    # VLM 컨텍스트 길이(토큰). 사진 1장이 수백~1천 토큰이라 Ollama 기본값(4096)이면
+    # 사진이 여러 장일 때 입력이 잘린다. 0 이면 Ollama 기본값을 쓴다
+    AI_NUM_CTX: int = 8192
+    # VLM 호출 1번의 출력 상한(토큰). 작은 모델이 같은 말을 반복하며 끝내지 못할 때 끊는 용도.
+    # 끊긴 사진 묘사는 살려 쓰고, 끊긴 보고서는 형식 오류로 다시 시도한다. 0 이면 제한 없음
+    AI_NUM_PREDICT: int = 2048
+    # 같은 말 되풀이 억제 (Qwen3-VL instruct 권장값 1.5). 작은 모델은 낮은 temperature 에서
+    # 같은 구절을 끝없이 반복하기 쉽다. 0 이면 쓰지 않는다
+    AI_PRESENCE_PENALTY: float = 1.5
 
     @property
     def ai_total_timeout(self) -> int:

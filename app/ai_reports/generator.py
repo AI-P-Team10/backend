@@ -7,11 +7,16 @@
 
 import base64
 import io
+import json
+import logging
+import re
+import time
 from dataclasses import dataclass, field
 from typing import Annotated, Protocol, TypeVar
 
 import anyio
 import httpx
+from annotated_types import MaxLen
 from fastapi import Depends
 from PIL import Image, ImageOps
 from pillow_heif import register_heif_opener
@@ -34,6 +39,19 @@ from app.core.config import settings
 register_heif_opener()  # Pillow 로 HEIC(아이폰 사진)도 열 수 있게
 
 M = TypeVar("M", bound=BaseModel)
+
+logger = logging.getLogger(__name__)
+
+# 로그·ai_error 에 쓰는 단계 이름
+STAGE_NAMES: dict[type[BaseModel], str] = {
+    PhotoDescription: "사진 묘사",
+    AiReportDraft: "보고서 작성",
+}
+# 형식 오류로 다시 시도할 때의 temperature. 같은 값이면 같은 반복에 다시 빠지기 쉽다
+RETRY_TEMPERATURE = 0.6
+# 사진 묘사 단계 출력 상한 = 기본 + 사진 수 × 장당
+PHOTO_TOKENS_BASE = 200
+PHOTO_TOKENS_PER_IMAGE = 400
 
 
 class GenerationError(Exception):
@@ -88,13 +106,24 @@ class OllamaReportGenerator:
     """Ollama /api/chat 호출. 응답 형태는 AiReportContent JSON 스키마로 강제하고 다시 검증한다."""
 
     def __init__(
-        self, host: str, model: str, timeout: float, max_side: int, format_retries: int = 1
+        self,
+        host: str,
+        model: str,
+        timeout: float,
+        max_side: int,
+        format_retries: int = 1,
+        num_ctx: int = 0,
+        num_predict: int = 0,
+        presence_penalty: float = 0.0,
     ) -> None:
         self.host = host.rstrip("/")
         self.model_name = model
         self.timeout = timeout
         self.max_side = max_side
         self.format_retries = format_retries
+        self.num_ctx = num_ctx
+        self.num_predict = num_predict
+        self.presence_penalty = presence_penalty
 
     async def generate(self, data: ReportInput) -> AiReportContent:
         """2단계 호출 (prompt.py 참고): ① 사진만 보고 묘사 → ② 묘사 + 제보 정보로 보고서."""
@@ -108,6 +137,12 @@ class OllamaReportGenerator:
         ]
 
         # ① 사진만. 작업자 설명을 보여주지 않는다
+        logger.info(
+            "VLM 입력: 사진 %d장 (원본 %d장), 사진 크기 합 %dKB",
+            len(images),
+            data.original_photo_count,
+            sum(len(i) for i in images) * 3 // 4 // 1024,
+        )
         photo = await self._chat(
             PhotoDescription,
             [
@@ -143,30 +178,216 @@ class OllamaReportGenerator:
             raise_risk_if_uncertain(draft).model_dump() | {"photo_summary": photo.photo_summary}
         )
 
-    async def _chat(self, schema: type[M], messages: list[dict]) -> M:
-        payload = {
-            "model": self.model_name,
-            "stream": False,
-            "format": schema.model_json_schema(),  # 응답을 이 JSON 형태로 강제
-            "options": {"temperature": 0.2},  # 보고서는 창의성보다 일관성
-            "messages": messages,
+    def _options(self, schema: type[BaseModel], attempt: int, image_count: int) -> dict:
+        retry = attempt > 1
+        options: dict = {
+            # 보고서는 창의성보다 일관성. 다시 시도할 때는 같은 실패를 피하게 조금 높인다
+            "temperature": RETRY_TEMPERATURE if retry else 0.2,
         }
+        if self.num_ctx:
+            options["num_ctx"] = self.num_ctx
+        num_predict = self.num_predict
+        if schema is PhotoDescription:
+            # 사진 1장 묘사는 보통 100~150 토큰. 반복 루프에 빠져도 여기서 끊어 시간을 아낀다
+            photo_limit = PHOTO_TOKENS_BASE + PHOTO_TOKENS_PER_IMAGE * image_count
+            num_predict = min(num_predict, photo_limit) if num_predict else photo_limit
+        if num_predict:
+            options["num_predict"] = num_predict
+        # 같은 말 되풀이 억제. 사진 묘사(자유 서술)는 항상, 보고서(JSON 키·용어 반복이 정상)는
+        # 다시 시도할 때만 쓴다
+        if self.presence_penalty and (schema is PhotoDescription or retry):
+            options["presence_penalty"] = self.presence_penalty
+        return options
+
+    async def _chat(self, schema: type[M], messages: list[dict]) -> M:
+        stage = STAGE_NAMES.get(schema, schema.__name__)
+        image_count = sum(len(m.get("images", [])) for m in messages)
+        attempts = 1 + self.format_retries
         # 형식이 어긋나는 경우가 드물게 있어 format_retries 번 더 시도한다.
         # 시간 초과는 다시 해도 비슷하게 걸리므로 바로 실패로 끝낸다 (뒤의 제보가 밀리지 않게)
         last_error = ""
-        for _ in range(1 + self.format_retries):
+        for attempt in range(1, attempts + 1):
+            payload = {
+                "model": self.model_name,
+                "stream": False,
+                "format": schema.model_json_schema(),  # 응답을 이 JSON 형태로 강제
+                "options": self._options(schema, attempt, image_count),
+                "messages": messages,
+            }
+            started = time.monotonic()
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     res = await client.post(f"{self.host}/api/chat", json=payload)
                     res.raise_for_status()
-                return schema.model_validate_json(res.json()["message"]["content"])
-            except ValidationError as e:
-                last_error = f"보고서 형식 오류: {e.error_count()}개 항목"
+                    body = res.json()
             except httpx.TimeoutException:
-                raise GenerationError(f"VLM 응답 시간 초과 ({self.timeout:.0f}초)") from None
-            except httpx.HTTPError as e:
-                raise GenerationError(f"VLM 호출 실패: {e!r}") from e
+                logger.warning(
+                    "VLM %s 시간 초과 (시도 %d/%d, %.0f초)",
+                    stage,
+                    attempt,
+                    attempts,
+                    time.monotonic() - started,
+                )
+                raise GenerationError(
+                    f"{stage} 단계 VLM 응답 시간 초과 ({self.timeout:.0f}초)"
+                ) from None
+            except httpx.HTTPStatusError as e:
+                # Ollama 오류 본문(메모리 부족, 모델 없음 등)을 그대로 남긴다
+                detail = e.response.text[:300]
+                logger.warning(
+                    "VLM %s 호출 실패 (HTTP %d): %s", stage, e.response.status_code, detail
+                )
+                raise GenerationError(
+                    f"{stage} 단계 VLM 호출 실패 (HTTP {e.response.status_code}): {detail}"
+                ) from e
+            except (httpx.HTTPError, ValueError) as e:  # 접속 실패, JSON 아닌 응답
+                logger.warning("VLM %s 호출 실패: %r", stage, e)
+                raise GenerationError(f"{stage} 단계 VLM 호출 실패: {e!r}") from e
+
+            content = (body.get("message") or {}).get("content") or ""
+            done_reason = body.get("done_reason")
+            truncated = done_reason == "length"
+            logger.info(
+                "VLM %s 응답 (시도 %d/%d): %.1f초, done_reason=%s, 입력 %s토큰, 출력 %s토큰, %d자",
+                stage,
+                attempt,
+                attempts,
+                time.monotonic() - started,
+                done_reason,
+                body.get("prompt_eval_count"),
+                body.get("eval_count"),
+                len(content),
+            )
+            try:
+                return parse_response(schema, content, truncated=truncated)
+            except ValidationError as e:
+                last_error = f"{stage} 형식 오류: {describe_errors(e)}"
+                if truncated:
+                    last_error += " (출력 길이 한도에 걸려 응답이 끊김)"
+                logger.warning(
+                    "VLM %s 형식 오류 (시도 %d/%d): %s\n"
+                    "  오류 상세: %s\n  응답 앞: %r\n  응답 끝: %r",
+                    stage,
+                    attempt,
+                    attempts,
+                    last_error,
+                    e.errors(include_url=False, include_context=False, include_input=False),
+                    content[:300],
+                    content[-300:],
+                )
         raise GenerationError(last_error)
+
+
+# ---- 응답 해석: 쉽게 고칠 수 있는 형식 문제는 실패 대신 보정한다 ----
+
+_ERROR_TEXT = {
+    "json_invalid": "JSON 이 올바르지 않음(중간에 끊겼을 수 있음)",
+    "missing": "값 없음",
+    "string_too_long": "글자 수 초과",
+    "too_long": "항목 수 초과",
+    "too_short": "항목 부족",
+    "enum": "허용되지 않는 값",
+    "string_type": "문자열이 아님",
+    "bool_type": "true/false 가 아님",
+    "list_type": "목록이 아님",
+    "model_type": "객체가 아님",
+    "model_attributes_type": "객체가 아님",
+}
+
+
+def describe_errors(e: ValidationError, limit: int = 3) -> str:
+    """검증 오류를 '필드: 이유' 로 요약한다.
+    예) title: 글자 수 초과, hazards.0.category: 허용되지 않는 값"""
+    parts = []
+    for err in e.errors()[:limit]:
+        loc = ".".join(str(x) for x in err["loc"]) or "응답 전체"
+        parts.append(f"{loc}: {_ERROR_TEXT.get(err['type'], err['type'])}")
+    if e.error_count() > limit:
+        parts.append(f"외 {e.error_count() - limit}개")
+    return ", ".join(parts)
+
+
+def parse_response(schema: type[M], content: str, *, truncated: bool = False) -> M:
+    """VLM 응답 JSON 을 schema 로 검증한다. 보정할 수 있는 것은 보정하고, 못 하면 ValidationError.
+
+    - 사진 묘사가 끊겨 JSON 이 닫히지 않았으면(작은 모델이 같은 말을 반복하다 출력 상한에 걸림)
+      끊기기 전까지의 묘사를 살린다
+    - 사진 묘사에서 같은 문장이 되풀이되면 한 번만 남긴다
+    - 최상위 문자열·목록이 길이 제한을 넘으면 잘라 쓴다 (제목 40자, 관찰 5개 등)
+    """
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        salvaged = _salvage_string(content, "photo_summary") if schema is PhotoDescription else None
+        if not salvaged:
+            return schema.model_validate_json(content)  # 원래 오류(json_invalid)로 실패
+        logger.warning(
+            "사진 묘사 응답이 끊겨 끊기기 전까지만 사용 (%d자, 출력 한도 도달=%s)",
+            len(salvaged),
+            truncated,
+        )
+        data = {"photo_summary": salvaged}
+    if isinstance(data, dict):
+        if schema is PhotoDescription and isinstance(data.get("photo_summary"), str):
+            data["photo_summary"] = drop_repeats(data["photo_summary"])
+        _fit_limits(schema, data)
+    return schema.model_validate(data)
+
+
+def _salvage_string(content: str, key: str) -> str | None:
+    """끊긴 JSON 에서 key 의 문자열 값을 끊긴 곳까지 꺼낸다. 마지막 문장이 덜 끝났으면 버린다."""
+    m = re.search(rf'"{key}"\s*:\s*"', content)
+    if m is None:
+        return None
+    raw = content[m.end() :]
+    # 끝에 덜 쓴 이스케이프(\, \u12 등)가 있을 수 있어 몇 글자까지 줄여 본다
+    for cut in range(len(raw), max(len(raw) - 8, 0), -1):
+        try:
+            text = json.loads(f'"{raw[:cut]}"')
+        except json.JSONDecodeError:
+            continue
+        sentences = _SENTENCE_END.split(text)
+        last = sentences[-1].strip()
+        if len(sentences) > 1 and last and not _COMPLETE.search(last):
+            text = text[: text.rfind(sentences[-1])]  # 덜 끝난 마지막 문장 버림
+        return drop_repeats(text).strip() or None
+    return None
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?。음임함])\s+|\n+")
+_COMPLETE = re.compile(r"[.!?。음임함]$")
+_SEGMENT = re.compile(r"(?<=[.!?。,])\s+")
+
+
+def drop_repeats(text: str) -> str:
+    """반복 루프를 걷어 낸다: 같은 줄이 다시 나오거나, 한 줄 안에서 바로 앞 몇 구절이
+    되풀이되면 처음 것만 남긴다. 다른 사진 묘사에 같은 문장이 있는 것은 그대로 둔다."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        kept: list[str] = []
+        recent: list[str] = []  # 이 줄에서 마지막으로 남긴 구절 몇 개
+        for seg in _SEGMENT.split(line):
+            key = seg.strip().rstrip(".,。")
+            if len(key) >= 4 and key in recent:
+                continue
+            kept.append(seg)
+            recent = (recent + [key])[-3:]
+        joined = " ".join(kept).rstrip(", ")
+        if joined.strip() and joined in lines:
+            continue
+        lines.append(joined)
+    return "\n".join(lines).strip()
+
+
+def _fit_limits(schema: type[BaseModel], data: dict) -> None:
+    """최상위 필드의 max_length 를 넘는 문자열·목록을 잘라 맞춘다."""
+    for name, field_info in schema.model_fields.items():
+        value = data.get(name)
+        limit = next((m.max_length for m in field_info.metadata if isinstance(m, MaxLen)), None)
+        if limit is None or not isinstance(value, str | list) or len(value) <= limit:
+            continue
+        logger.warning("VLM 응답 %s 길이 %d → %d 로 자름", name, len(value), limit)
+        data[name] = value[:limit].rstrip() if isinstance(value, str) else value[:limit]
 
 
 def get_report_generator() -> ReportGenerator:
@@ -176,6 +397,9 @@ def get_report_generator() -> ReportGenerator:
         timeout=settings.OLLAMA_TIMEOUT_SECONDS,
         max_side=settings.AI_IMAGE_MAX_SIDE,
         format_retries=settings.AI_FORMAT_RETRIES,
+        num_ctx=settings.AI_NUM_CTX,
+        num_predict=settings.AI_NUM_PREDICT,
+        presence_penalty=settings.AI_PRESENCE_PENALTY,
     )
 
 

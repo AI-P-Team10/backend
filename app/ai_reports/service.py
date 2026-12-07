@@ -25,6 +25,7 @@ VLM 은 메모리를 많이 써서(16GB 기준) 한 번에 한 건씩만 생성�
 
 import asyncio
 import logging
+import time
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -96,6 +97,7 @@ async def generate_ai_report(
             return  # 이미 처리됐거나 없는 제보
 
         # 2. VLM 호출
+        started = time.monotonic()
         try:
             for path in paths:
                 image = await storage.read(path)
@@ -106,22 +108,33 @@ async def generate_ai_report(
                 raise GenerationError("첨부된 사진이 없습니다.")
             # 한 건이 lock 을 오래 잡지 않게 전체 시간에 상한을 둔다
             limit = settings.ai_total_timeout
+            logger.info(
+                "AI 보고서 생성 시작 (report_id=%s, 모델 %s, 사진 %d장)",
+                report_id,
+                generator.model_name,
+                len(data.images),
+            )
             try:
                 async with asyncio.timeout(limit):
                     content = await generator.generate(data)
             except TimeoutError:
                 raise GenerationError(f"AI 보고서 생성 시간 초과 ({limit}초)") from None
         except GenerationError as e:
-            await _mark_failed(report_id, session_factory, str(e))
+            await _mark_failed(report_id, session_factory, str(e), started)
             return
         except Exception:
             logger.exception("AI 보고서 생성 중 예상치 못한 오류 (report_id=%s)", report_id)
-            await _mark_failed(report_id, session_factory, "AI 보고서 생성 중 오류가 발생했습니다.")
+            await _mark_failed(
+                report_id, session_factory, "AI 보고서 생성 중 오류가 발생했습니다.", started
+            )
             return
 
         # 3. 결과 저장
         try:
             await _save_result(report_id, session_factory, content, generator.model_name)
+            logger.info(
+                "AI 보고서 생성 완료 (report_id=%s, %.1f초)", report_id, time.monotonic() - started
+            )
         except Exception:
             logger.exception("AI 보고서 저장 실패 (report_id=%s)", report_id)
             await _mark_failed(report_id, session_factory, "AI 보고서를 저장하지 못했습니다.")
@@ -232,10 +245,14 @@ async def _next_version(db: AsyncSession, report_id: int) -> int:
 
 
 async def _mark_failed(
-    report_id: int, session_factory: async_sessionmaker[AsyncSession], error: str
+    report_id: int,
+    session_factory: async_sessionmaker[AsyncSession],
+    error: str,
+    started: float | None = None,
 ) -> None:
     """실패 기록: failed, ai_error, AI_REPORT_FAILED. 기록도 실패하면 로그만 남긴다."""
-    logger.warning("AI 보고서 생성 실패 (report_id=%s): %s", report_id, error)
+    elapsed = f", {time.monotonic() - started:.1f}초" if started is not None else ""
+    logger.warning("AI 보고서 생성 실패 (report_id=%s%s): %s", report_id, elapsed, error)
     try:
         async with session_factory() as db:
             report = await db.get(Report, report_id, with_for_update=True)
@@ -243,7 +260,9 @@ async def _mark_failed(
                 return
             report.ai_status = AiStatus.FAILED
             report.ai_error = error
-            await add_event(db, report_id=report_id, type=EventType.AI_REPORT_FAILED, detail=error)
+            await add_event(
+                db, report_id=report_id, type=EventType.AI_REPORT_FAILED, detail=error[:500]
+            )
             await db.commit()
     except Exception:
         logger.exception("AI 보고서 실패 기록도 실패 (report_id=%s)", report_id)

@@ -1,6 +1,7 @@
 """AI 보고서 생성 흐름 (가짜 생성기 사용 — 실제 VLM 은 부르지 않는다)."""
 
 import io
+import json
 from contextlib import asynccontextmanager
 
 import httpx
@@ -13,7 +14,7 @@ from app.ai_reports import generator as generator_module
 from app.ai_reports import service as ai_service
 from app.ai_reports.generator import GenerationError, OllamaReportGenerator, prepare_image
 from app.ai_reports.models import AiReport, AiReportSource
-from app.ai_reports.schemas import PhotoDescription
+from app.ai_reports.schemas import AiReportDraft, PhotoDescription
 from app.ai_reports.service import generate_ai_report
 from app.core.config import Settings, settings
 from app.db.seed import seed
@@ -148,7 +149,7 @@ async def test_format_error_retries_are_configurable(monkeypatch, retries):
         "http://ollama", "m", timeout=5, max_side=64, format_retries=retries
     )
 
-    with pytest.raises(GenerationError, match="보고서 형식 오류"):
+    with pytest.raises(GenerationError, match="사진 묘사 형식 오류: photo_summary: 값 없음"):
         await gen._chat(PhotoDescription, [])
     assert len(calls) == 1 + retries
 
@@ -349,3 +350,129 @@ async def test_resume_continues_after_one_failure(db, monkeypatch):
     await main._resume_pending_ai_reports()
 
     assert done == [2, 3]
+
+
+def draft_json(**overrides) -> dict:
+    return {
+        "photo_matches": True,
+        "title": "배관 누액 의심",
+        "report_summary": "누액 · A동 / 펌프",
+        "accident_type": "기타",
+        "observations": [{"text": "액체 고임", "source": "photo", "certainty": "confirmed"}],
+        "hazards": [{"category": "machine", "text": "미끄러짐"}],
+        "risk": {"likelihood": "medium", "severity": "medium", "reason": "이유"},
+        "immediate_actions": [],
+        "check_items": ["누액 위치 확인"],
+        "limitations": None,
+    } | overrides
+
+
+def ollama_reply(content: str, done_reason: str = "stop") -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "message": {"content": content},
+            "done_reason": done_reason,
+            "prompt_eval_count": 10,
+            "eval_count": 20,
+        },
+    )
+
+
+def test_parse_response_clips_too_long_title_and_lists():
+    """작은 모델이 제목 40자, 목록 개수 제한을 넘겨도 실패하지 않고 잘라 쓴다."""
+    obs = {"text": "관찰", "source": "photo", "certainty": "confirmed"}
+    content = json.dumps(
+        draft_json(title="가" * 60, observations=[obs] * 7, check_items=["확인"] * 9)
+    )
+
+    draft = generator_module.parse_response(AiReportDraft, content)
+
+    assert len(draft.title) == 40
+    assert len(draft.observations) == 5
+    assert len(draft.check_items) == 5
+
+
+async def test_truncated_photo_summary_is_salvaged(monkeypatch):
+    """사진 묘사가 같은 말을 반복하다 출력 상한에 끊겨도 끊기기 전까지 살려 쓴다 (R-021 사례)."""
+    content = (
+        '{"photo_summary": "1번 사진(제보): 클램프 주변에 녹이 있음. 볼트가 느슨해 보임. '
+        "볼트가 느슨해 보임. 볼트가 느슨해 보임. 볼트가 느슨"
+    )
+    calls = ollama_stub(monkeypatch, lambda _: ollama_reply(content, "length"))
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64, format_retries=1)
+
+    photo = await gen._chat(PhotoDescription, [])
+
+    assert photo.photo_summary == "1번 사진(제보): 클램프 주변에 녹이 있음. 볼트가 느슨해 보임."
+    assert len(calls) == 1
+
+
+async def test_truncated_report_names_field_and_cause(monkeypatch, caplog):
+    """보고서 JSON 이 끊기면 다시 시도하고, 실패 메시지·로그에 단계·이유·응답 일부를 남긴다."""
+    calls = ollama_stub(
+        monkeypatch, lambda _: ollama_reply('{"photo_matches": true, "ti', "length")
+    )
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64, format_retries=1)
+
+    with pytest.raises(GenerationError) as e:
+        await gen._chat(AiReportDraft, [])
+
+    assert str(e.value) == (
+        "보고서 작성 형식 오류: 응답 전체: JSON 이 올바르지 않음(중간에 끊겼을 수 있음)"
+        " (출력 길이 한도에 걸려 응답이 끊김)"
+    )
+    assert len(calls) == 2
+    assert "done_reason=length" in caplog.text
+    assert '{"photo_matches": true, "ti' in caplog.text
+
+
+async def test_options_and_retry_temperature(monkeypatch):
+    """컨텍스트·출력 상한을 넘긴다. 사진 묘사는 사진 수만큼만 출력하고 반복을 억제하며,
+    보고서는 다시 시도할 때만 반복을 억제하고 temperature 를 올린다."""
+    calls = ollama_stub(monkeypatch, lambda _: ollama_reply("{}"))
+    gen = OllamaReportGenerator(
+        "http://ollama",
+        "m",
+        timeout=5,
+        max_side=64,
+        format_retries=1,
+        num_ctx=8192,
+        num_predict=2048,
+        presence_penalty=1.5,
+    )
+
+    with pytest.raises(GenerationError):
+        await gen._chat(PhotoDescription, [{"role": "user", "images": ["a", "b"]}])
+    with pytest.raises(GenerationError):
+        await gen._chat(AiReportDraft, [])
+
+    photo, photo_retry, report, report_retry = [json.loads(c.content)["options"] for c in calls]
+    assert photo == {
+        "temperature": 0.2,
+        "num_ctx": 8192,
+        "num_predict": 200 + 400 * 2,
+        "presence_penalty": 1.5,
+    }
+    assert photo_retry["temperature"] == generator_module.RETRY_TEMPERATURE
+    assert report == {"temperature": 0.2, "num_ctx": 8192, "num_predict": 2048}
+    assert report_retry == {
+        "temperature": generator_module.RETRY_TEMPERATURE,
+        "num_ctx": 8192,
+        "num_predict": 2048,
+        "presence_penalty": 1.5,
+    }
+
+
+async def test_ollama_error_body_is_kept(monkeypatch):
+    """Ollama 가 오류(메모리 부족 등)를 돌려주면 본문을 ai_error 에 남긴다."""
+    ollama_stub(
+        monkeypatch,
+        lambda _: httpx.Response(500, json={"error": "model requires more system memory"}),
+    )
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64)
+
+    with pytest.raises(
+        GenerationError, match="사진 묘사 단계 VLM 호출 실패 \\(HTTP 500\\).*memory"
+    ):
+        await gen._chat(PhotoDescription, [])

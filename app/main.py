@@ -15,6 +15,7 @@ from app.ai_reports.service import generate_ai_report, pending_report_ids
 from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
+from app.core.logging import setup_logging
 from app.dashboard.router import router as dashboard_router
 from app.db.session import SessionLocal
 from app.files.router import router as files_router
@@ -26,7 +27,7 @@ from app.master.router import router as master_router
 from app.reports.router import router as reports_router
 from app.users.router import router as users_router
 
-logging.basicConfig(level=logging.INFO)
+setup_logging()
 logger = logging.getLogger(__name__)
 
 
