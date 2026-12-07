@@ -1,12 +1,19 @@
 """로그 형식: 모든 줄 앞에 KST 시각을 붙인다.
 
 서버 로그(docker logs)로 제보 시각·AI 생성 시간을 맞춰 보려면 시각이 필요하다.
-uvicorn 접근 로그(요청 한 줄씩)는 uvicorn 이 앱을 불러오기 전에 핸들러를 만들어 두므로,
-앱을 불러올 때 그 핸들러의 형식만 바꾼다.
+
+uvicorn 로그(시작 줄·요청 접근 로그)는 실행 방법에 따라 설정되는 시점이 다르다.
+- `uvicorn app.main:app`: uvicorn 이 로그를 먼저 설정하고 앱을 불러온다
+  → 이미 있는 핸들러의 형식을 바꾼다.
+- `fastapi run`/`fastapi dev`: 앱을 먼저 불러온 뒤 uvicorn 이 기본 설정(LOGGING_CONFIG)을 적용해
+  핸들러를 새로 만든다 → 그 기본 설정의 형식도 바꿔 둔다.
+  (터미널(TTY)에서 띄우면 fastapi-cli 가 rich 로그 설정을 따로 넘기므로 이때는 적용되지 않는다.)
 """
 
 import logging
 from datetime import datetime
+
+from uvicorn.config import LOGGING_CONFIG
 
 from app.core.schemas import KST
 
@@ -30,6 +37,13 @@ def setup_logging(level: int = logging.INFO) -> None:
         handler = logging.StreamHandler()
         handler.setFormatter(KstFormatter(APP_FORMAT))
         root.addHandler(handler)
+
+    # uvicorn 이 먼저 로그를 설정한 경우
     for name in UVICORN_LOGGERS:
         for handler in logging.getLogger(name).handlers:
             handler.setFormatter(KstFormatter(UVICORN_FORMAT))
+    # fastapi run/dev 처럼 앱을 불러온 뒤에 uvicorn 이 기본 설정을 적용하는 경우.
+    # uvicorn.run() 의 기본 인자가 이 dict 객체라서 안의 값을 바꿔야 반영된다.
+    kst = {"()": f"{__name__}.KstFormatter", "fmt": UVICORN_FORMAT}
+    LOGGING_CONFIG["formatters"]["default"] = kst
+    LOGGING_CONFIG["formatters"]["access"] = dict(kst)
