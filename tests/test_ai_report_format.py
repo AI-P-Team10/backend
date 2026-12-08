@@ -4,7 +4,12 @@ from sqlalchemy import select
 
 from app.ai_reports.generator import AdditionalInfo
 from app.ai_reports.models import AiReport
-from app.ai_reports.prompt import SYSTEM_PROMPT, build_photo_prompt, build_user_prompt
+from app.ai_reports.prompt import (
+    PHOTO_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+    build_photo_prompt,
+    build_user_prompt,
+)
 from app.ai_reports.schemas import (
     AccidentType,
     AiReportContent,
@@ -92,6 +97,13 @@ def test_user_prompt_contains_report_info():
     assert "미입력" in prompt
     assert "액체가 고임" in prompt
     assert "confirmed" in SYSTEM_PROMPT and "inferred" in SYSTEM_PROMPT
+
+
+def test_system_prompt_has_no_copyable_codes():
+    """작은 모델이 지시문 속 코드 표기와 정보 부족 규칙을 본문에 옮겨 써서 뺐다 (#111)."""
+    assert "source=" not in SYSTEM_PROMPT
+    assert "정보 부족" not in SYSTEM_PROMPT  # 서버(raise_risk_if_uncertain)가 처리
+    assert "표준어" in SYSTEM_PROMPT and "표준어" in PHOTO_SYSTEM_PROMPT
 
 
 def test_user_prompt_without_additional_has_no_section():

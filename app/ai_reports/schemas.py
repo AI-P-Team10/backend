@@ -153,8 +153,8 @@ _STEP_UP = {Level.LOW: Level.MEDIUM, Level.MEDIUM: Level.HIGH, Level.HIGH: Level
 
 
 def raise_risk_if_uncertain(draft: AiReportDraft) -> AiReportDraft:
-    """근거가 부족하면 발생 가능성을 한 단계 높인다 (안전 쪽 판단). 프롬프트에도 같은 규칙이 있지만
-    모델이 지키지 않는 경우가 있어 서버에서 보정한다.
+    """근거가 부족하면 발생 가능성을 한 단계 높인다 (안전 쪽 판단). 이 규칙은 서버에서만 적용한다.
+    프롬프트에 넣었더니 작은 모델이 규칙 문장을 limitations 에 그대로 옮겨 써서 뺐다 (#111).
 
     근거 부족 = 사진이 설명과 다르거나(photo_matches=false), 사진에서 확인한 관찰이 하나도 없음.
     모델이 이미 높였으면(reason 에 '정보 부족') 다시 높이지 않는다.
