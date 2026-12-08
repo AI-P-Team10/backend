@@ -52,6 +52,12 @@ RETRY_TEMPERATURE = 0.6
 # 사진 묘사 단계 출력 상한 = 기본 + 사진 수 × 장당
 PHOTO_TOKENS_BASE = 200
 PHOTO_TOKENS_PER_IMAGE = 400
+# 반복 루프 감지: 응답 끝이 같은 구절(8~200자)의 연속 반복이면 출력 상한을 기다리지 않고 끊는다.
+# 반복 부분이 REPEAT_MIN_SPAN 자 이상이고 최소 3번이어야 한다. 검사는 REPEAT_CHECK_EVERY 자마다
+REPEAT_MIN_UNIT = 8
+REPEAT_MAX_UNIT = 200
+REPEAT_MIN_SPAN = 80
+REPEAT_CHECK_EVERY = 40
 
 
 class GenerationError(Exception):
@@ -209,18 +215,16 @@ class OllamaReportGenerator:
         for attempt in range(1, attempts + 1):
             payload = {
                 "model": self.model_name,
-                "stream": False,
+                # 받으면서 반복 루프를 감지해 중간에 끊으려고 스트리밍으로 받는다
+                "stream": True,
                 "format": schema.model_json_schema(),  # 응답을 이 JSON 형태로 강제
                 "options": self._options(schema, attempt, image_count),
                 "messages": messages,
             }
             started = time.monotonic()
             try:
-                async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    res = await client.post(f"{self.host}/api/chat", json=payload)
-                    res.raise_for_status()
-                    body = res.json()
-            except httpx.TimeoutException:
+                content, body, repeated = await self._stream(payload)
+            except (httpx.TimeoutException, TimeoutError):
                 logger.warning(
                     "VLM %s 시간 초과 (시도 %d/%d, %.0f초)",
                     stage,
@@ -244,9 +248,8 @@ class OllamaReportGenerator:
                 logger.warning("VLM %s 호출 실패: %r", stage, e)
                 raise GenerationError(f"{stage} 단계 VLM 호출 실패: {e!r}") from e
 
-            content = (body.get("message") or {}).get("content") or ""
-            done_reason = body.get("done_reason")
-            truncated = done_reason == "length"
+            done_reason = "repeat" if repeated else body.get("done_reason")
+            truncated = done_reason in ("length", "repeat")
             logger.info(
                 "VLM %s 응답 (시도 %d/%d): %.1f초, done_reason=%s, 입력 %s토큰, 출력 %s토큰, %d자",
                 stage,
@@ -262,8 +265,10 @@ class OllamaReportGenerator:
                 return parse_response(schema, content, truncated=truncated)
             except ValidationError as e:
                 last_error = f"{stage} 형식 오류: {describe_errors(e)}"
-                if truncated:
+                if done_reason == "length":
                     last_error += " (출력 길이 한도에 걸려 응답이 끊김)"
+                elif repeated:
+                    last_error += " (같은 말을 되풀이해 응답을 중간에 끊음)"
                 logger.warning(
                     "VLM %s 형식 오류 (시도 %d/%d): %s\n"
                     "  오류 상세: %s\n  응답 앞: %r\n  응답 끝: %r",
@@ -276,6 +281,55 @@ class OllamaReportGenerator:
                     content[-300:],
                 )
         raise GenerationError(last_error)
+
+    async def _stream(self, payload: dict) -> tuple[str, dict, bool]:
+        """/api/chat 스트리밍 응답을 모은다. 반환: (응답 글, 마지막 조각, 반복 루프로 끊었는지).
+
+        반복 루프면 연결을 끊어 Ollama 생성도 멈춘다. 스트리밍은 httpx timeout 이 조각 사이
+        간격에만 걸리므로, 호출 1번 전체에 self.timeout 을 따로 건다 (넘으면 TimeoutError)."""
+        parts: list[str] = []
+        last: dict = {}
+        length = checked = 0
+        with anyio.fail_after(self.timeout):
+            async with (
+                httpx.AsyncClient(timeout=self.timeout) as client,
+                client.stream("POST", f"{self.host}/api/chat", json=payload) as res,
+            ):
+                if res.is_error:
+                    await res.aread()  # 오류 본문을 e.response.text 로 읽을 수 있게
+                    res.raise_for_status()
+                async for line in res.aiter_lines():
+                    if not line.strip():
+                        continue
+                    chunk = json.loads(line)
+                    if chunk.get("error"):  # 생성 도중 Ollama 오류
+                        raise ValueError(chunk["error"])
+                    piece = (chunk.get("message") or {}).get("content") or ""
+                    parts.append(piece)
+                    last = chunk
+                    length += len(piece)
+                    if length - checked >= REPEAT_CHECK_EVERY:
+                        checked = length
+                        text = "".join(parts)
+                        if (unit := find_repeat_loop(text)) is not None:
+                            logger.warning("VLM 반복 루프 감지, %d자에서 끊음: %r", len(text), unit)
+                            return text, last, True
+        return "".join(parts), last, False
+
+
+def find_repeat_loop(text: str) -> str | None:
+    """text 끝이 같은 구절의 연속 반복(반복 루프)이면 그 구절을, 아니면 None.
+    예) "... 확인되지 않음. 사진에서 확인되지 않음. 사진에서 확인되지 않음. 사진에서"
+    구절 경계와 상관없이 끝부분이 주기적이면 잡는다. 공백·기호만 되풀이되는 것은 무시한다."""
+    for unit in range(REPEAT_MIN_UNIT, REPEAT_MAX_UNIT + 1):
+        span = unit * max(3, -(-REPEAT_MIN_SPAN // unit))  # 3번 이상, REPEAT_MIN_SPAN 자 이상
+        if span > len(text):
+            break
+        tail = text[-span:]
+        piece = tail[:unit]
+        if tail == piece * (span // unit) and sum(c.isalnum() for c in piece) >= 4:
+            return piece
+    return None
 
 
 # ---- 응답 해석: 쉽게 고칠 수 있는 형식 문제는 실패 대신 보정한다 ----
