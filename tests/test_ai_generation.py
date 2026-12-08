@@ -2,8 +2,10 @@
 
 import io
 import json
+import re
 from contextlib import asynccontextmanager
 
+import anyio
 import httpx
 import pytest
 from PIL import Image
@@ -476,3 +478,99 @@ async def test_ollama_error_body_is_kept(monkeypatch):
         GenerationError, match="사진 묘사 단계 VLM 호출 실패 \\(HTTP 500\\).*memory"
     ):
         await gen._chat(PhotoDescription, [])
+
+
+def ollama_stream(pieces: list[str], done_reason: str = "stop") -> httpx.Response:
+    """Ollama 스트리밍 응답(NDJSON): 조각마다 한 줄, 마지막 줄에 done_reason·토큰 수."""
+    lines = [json.dumps({"message": {"content": p}, "done": False}) for p in pieces]
+    lines.append(
+        json.dumps(
+            {
+                "message": {"content": ""},
+                "done": True,
+                "done_reason": done_reason,
+                "prompt_eval_count": 10,
+                "eval_count": len(pieces),
+            }
+        )
+    )
+    return httpx.Response(200, content="\n".join(lines).encode())
+
+
+def test_find_repeat_loop_detects_tail_repetition():
+    unit = "사진에서 확인한 관찰은 확인되지 않음. "
+    assert generator_module.find_repeat_loop("사진 묘사. " + unit * 4) == unit
+    # 반복 구절 중간에서 검사해도 잡는다
+    found = generator_module.find_repeat_loop("앞부분 " + "볼트가 느슨해 보임. " * 8 + "볼트가")
+    assert found is not None and found in "볼트가 느슨해 보임. " * 2
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 정상 보고서 JSON: 키·값 형태가 비슷하게 되풀이돼도 내용이 달라 반복이 아니다
+        json.dumps(draft_json(), ensure_ascii=False, indent=2),
+        "볼트가 느슨해 보임. " * 2,  # 2번은 아직 루프로 보지 않는다
+        '{"a": [' + "        " * 20,  # 공백만 되풀이
+        "----------" * 20,  # 기호만 되풀이
+    ],
+)
+def test_find_repeat_loop_ignores_normal_text(text):
+    assert generator_module.find_repeat_loop(text) is None
+
+
+async def test_streamed_reply_is_joined(monkeypatch):
+    """스트리밍 조각을 이어 붙여 해석하고, 요청은 stream=true 로 보낸다."""
+    content = json.dumps(draft_json(), ensure_ascii=False)
+    pieces = [content[i : i + 7] for i in range(0, len(content), 7)]
+    calls = ollama_stub(monkeypatch, lambda _: ollama_stream(pieces))
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64)
+
+    draft = await gen._chat(AiReportDraft, [])
+
+    assert draft.title == draft_json()["title"]
+    assert json.loads(calls[0].content)["stream"] is True
+
+
+async def test_repeat_loop_is_cut_and_retried(monkeypatch, caplog):
+    """보고서가 같은 말을 되풀이하면 출력 상한까지 기다리지 않고 끊고 다시 시도한다 (R-024 사례)."""
+    looping = ['{"photo_matches": true, "title": "녹', '", "limitations": "']
+    looping += ["사진에서 확인한 관찰은 확인되지 않음. "] * 500
+    replies = iter([ollama_stream(looping, "length"), ollama_reply(json.dumps(draft_json()))])
+    calls = ollama_stub(monkeypatch, lambda _: next(replies))
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64, format_retries=1)
+
+    draft = await gen._chat(AiReportDraft, [])
+
+    assert draft.title == draft_json()["title"]
+    assert len(calls) == 2
+    assert "반복 루프 감지" in caplog.text
+    assert "done_reason=repeat" in caplog.text
+    # 500번 반복 전체가 아니라 몇 번 만에 끊었다
+    cut = int(re.search(r"반복 루프 감지, (\d+)자에서 끊음", caplog.text).group(1))
+    assert cut < 200
+
+
+async def test_repeat_loop_error_message(monkeypatch):
+    looping = ['{"photo_matches": true, "title": "', *["같은 말 반복함. "] * 100]
+    ollama_stub(monkeypatch, lambda _: ollama_stream(looping))
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=5, max_side=64, format_retries=0)
+
+    with pytest.raises(GenerationError, match="같은 말을 되풀이해 응답을 중간에 끊음"):
+        await gen._chat(AiReportDraft, [])
+
+
+async def test_total_call_timeout_applies_to_stream(monkeypatch):
+    """스트리밍은 조각이 조금씩 계속 와도 호출 1번 전체 시간이 timeout 을 넘으면 실패한다."""
+
+    class SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for i in range(100):
+                await anyio.sleep(0.05)
+                yield (json.dumps({"message": {"content": f"조각{i} "}}) + "\n").encode()
+
+    ollama_stub(monkeypatch, lambda _: httpx.Response(200, stream=SlowStream()))
+    gen = OllamaReportGenerator("http://ollama", "m", timeout=0.3, max_side=64)
+
+    with pytest.raises(GenerationError, match="시간 초과"):
+        await gen._chat(AiReportDraft, [])
