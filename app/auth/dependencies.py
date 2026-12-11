@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.auth.tokens import decode_access_token
+from app.auth.tokens import AccessClaims, decode_access_token
 from app.core.errors import AppError, ErrorCode
 from app.db.session import DbSession
 from app.users.models import User, UserRole
@@ -13,13 +13,19 @@ from app.users.models import User, UserRole
 bearer = HTTPBearer(auto_error=False)
 
 
-async def get_current_user(
-    db: DbSession,
+async def get_access_claims(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> User:
+) -> AccessClaims:
     if credentials is None:
         raise AppError(ErrorCode.UNAUTHORIZED, "로그인이 필요합니다.")
-    user = await db.get(User, decode_access_token(credentials.credentials))
+    return decode_access_token(credentials.credentials)
+
+
+CurrentClaims = Annotated[AccessClaims, Depends(get_access_claims)]
+
+
+async def get_current_user(db: DbSession, claims: CurrentClaims) -> User:
+    user = await db.get(User, claims.user_id)
     if user is None:
         raise AppError(ErrorCode.UNAUTHORIZED, "로그인이 필요합니다.")
     return user

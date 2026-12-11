@@ -15,6 +15,14 @@ class LoginUserResponse(UserRef):
     site: str | None
 
 
-class LoginResponse(Schema):
-    token: str
+class RefreshCreate(Schema):
+    refresh_token: SecretStr = Field(min_length=1, max_length=255)
+
+
+class TokenResponse(Schema):
+    token: str  # Access Token (Bearer)
+    refresh_token: str  # 한 번만 쓸 수 있다. 새로 받으면 이전 값은 버린다
+
+
+class LoginResponse(TokenResponse):
     user: LoginUserResponse

@@ -19,7 +19,7 @@
 | AI 보고서 조회·수정 | 버전 목록·조회, 관리자 수정(새 버전), 다시 생성 | ✅ |
 | 제보 확인 | 관리자가 확인하면 검토 중으로 바뀜 | ✅ |
 | 추가 정보 요청 | 관리자 요청 → 작업자 답변 (사진·설명), 다시 생성할 때 AI 입력에 포함 | ✅ |
-| 로그인·로그아웃 | 이메일·비밀번호 로그인, JWT Bearer 인증, 클라이언트 로그아웃 | ✅ |
+| 로그인·로그아웃 | 이메일·비밀번호 로그인, JWT Bearer 인증, Refresh Token 회전·재사용 감지, 로그아웃 시 토큰 폐기 | ✅ |
 | 위치·설비 | 로그인 사용자의 사업장 기준 조회 | ✅ |
 | 내 정보 | 프로필 조회, 연락처·알림 설정 수정, 작업자 홈 요약 | ✅ |
 | 관리자 대시보드 | 상태별 건수, 최근 제보, 확인이 필요한 건수, 일별 접수 현황 | ✅ |
@@ -89,9 +89,21 @@ make seed
 | 2 | `manager@a-site.kr` | 김관리 | 관리자 |
 | 3 | `worker2@a-site.kr` | 이작업 | 작업자 |
 
-Swagger에서 `POST /api/v1/auth/login`에 이메일과 비밀번호를 보내고 응답의 `token`을 복사합니다. **Authorize**에 토큰을 입력하면 보호 API에 `Authorization: Bearer <token>`이 붙습니다. 토큰은 기본 60분 동안 유효합니다. `POST /api/v1/auth/logout`은 `200 {}`를 반환하고, 클라이언트는 보관한 토큰을 삭제합니다. 이미 발급된 토큰은 만료까지 유효합니다.
+Swagger에서 `POST /api/v1/auth/login`에 이메일과 비밀번호를 보내고 응답의 `token`을 복사합니다. **Authorize**에 토큰을 입력하면 보호 API에 `Authorization: Bearer <token>`이 붙습니다.
 
-유효기간을 바꾸려면 `.env`의 `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`에 양의 정수(분)를 지정합니다. 기존에 지정한 값은 기본값보다 우선합니다. 60분으로 전환하려면 기존 값을 제거하거나 `60`으로 바꾸고, 변경된 이미지로 `docker compose up -d --build api`를 실행합니다. 새로 발급한 토큰부터 적용됩니다.
+토큰은 두 가지입니다.
+
+| 토큰 | 기본 유효기간 | 설정 | 저장 |
+|---|---|---|---|
+| Access Token (`token`) | 5분 | `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | 서버에 저장하지 않음 (JWT) |
+| Refresh Token (`refresh_token`) | 14일 | `JWT_REFRESH_TOKEN_EXPIRE_DAYS` | `refresh_tokens` 테이블에 SHA-256 해시만 저장 |
+
+- **재발급(회전):** API가 401을 주면 `POST /api/v1/auth/refresh`에 `{"refresh_token": "..."}`을 보내 새 `token`과 `refresh_token`을 받습니다. 보낸 Refresh Token은 다시 쓸 수 없으니 새 값으로 바꿔 보관합니다. 새 Refresh Token은 받은 때부터 14일 유효합니다.
+- **재사용 감지:** 이미 쓴 Refresh Token이 다시 오면 탈취로 보고, 같은 로그인(family)에서 나온 토큰을 모두 폐기합니다. 그 로그인은 다음 refresh에서 401을 받으므로 다시 로그인해야 합니다. 다른 기기의 로그인은 영향이 없습니다.
+- **로그아웃:** `POST /api/v1/auth/logout`은 이 로그인의 Refresh Token을 폐기하고 `200 {}`를 반환합니다. Access Token은 서버에 저장하지 않으므로 만료(최대 5분)까지는 유효합니다.
+- refresh가 401이면 로그인 화면으로 보냅니다. 같은 Refresh Token으로 refresh를 동시에 두 번 보내면 두 번째가 재사용으로 처리되니, 클라이언트는 refresh를 한 번만 보내고 나머지 요청은 그 결과를 기다리게 합니다.
+
+유효기간 설정을 바꾸면 변경된 이미지로 `docker compose up -d --build api`를 실행합니다. 새로 발급한 토큰부터 적용됩니다. `.env`에 예전 값(`JWT_ACCESS_TOKEN_EXPIRE_MINUTES=60`)이 남아 있으면 그 값이 기본값보다 우선합니다.
 
 시드 제보: R-001(검토 중, AI 보고서 v2, 추가 정보 답변), R-002(검토 중), R-003(미확인), R-004(완료, 조치 기록)
 
@@ -110,8 +122,9 @@ uv run fastapi dev app/main.py
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
-| POST | `/auth/login` | 이메일·비밀번호로 로그인하고 `token`, `user` 반환 |
-| POST | `/auth/logout` | Bearer 인증 후 `200 {}` 반환 |
+| POST | `/auth/login` | 이메일·비밀번호로 로그인하고 `token`, `refresh_token`, `user` 반환 |
+| POST | `/auth/refresh` | Refresh Token으로 `token`, `refresh_token` 재발급 (회전, 재사용 감지) |
+| POST | `/auth/logout` | Bearer 인증 후 이 로그인의 Refresh Token 폐기, `200 {}` 반환 |
 | GET | `/locations`, `/equipment?location_id={id}` | 로그인 사용자의 사업장 위치·설비 조회 |
 | GET | `/me` | 내 정보 조회 |
 | PATCH | `/me` | 내 정보 수정 (연락처, 알림 설정) |

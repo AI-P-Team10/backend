@@ -6,10 +6,13 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import CurrentUser, ManagerUser, WorkerUser
+from app.auth.models import RefreshToken
 from app.auth.service import password_hasher
+from app.auth.tokens import hash_refresh_token
 from app.core.config import Settings
 from app.core.errors import register_exception_handlers
 from app.db.session import get_db
@@ -20,6 +23,7 @@ TEST_SECRET = "auth-tests-only-secret-with-at-least-32-bytes"
 PASSWORD = "auth-test-password"
 LOGIN = "/api/v1/auth/login"
 LOGOUT = "/api/v1/auth/logout"
+REFRESH = "/api/v1/auth/refresh"
 
 dummy_app = FastAPI()
 register_exception_handlers(dummy_app)
@@ -98,17 +102,26 @@ async def auth_client(db: AsyncSession) -> AsyncIterator[AsyncClient]:
     dummy_app.dependency_overrides.clear()
 
 
-async def login_token(client: AsyncClient, user: User) -> str:
+async def login_tokens(client: AsyncClient, user: User) -> dict[str, str]:
     response = await client.post(LOGIN, json={"email": user.email, "password": PASSWORD})
     assert response.status_code == 200
-    return response.json()["token"]
+    return response.json()
+
+
+async def login_token(client: AsyncClient, user: User) -> str:
+    return (await login_tokens(client, user))["token"]
+
+
+async def refresh(client: AsyncClient, refresh_token: str) -> tuple[int, dict[str, object]]:
+    response = await client.post(REFRESH, json={"refresh_token": refresh_token})
+    return response.status_code, response.json()
 
 
 def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-@pytest.mark.parametrize(("setting", "minutes"), [(None, 60), ("15", 15)])
+@pytest.mark.parametrize(("setting", "minutes"), [(None, 5), ("15", 15)])
 async def test_configured_token_expiration(
     client: AsyncClient,
     auth_client: AsyncClient,
@@ -156,7 +169,7 @@ async def test_login(client: AsyncClient, users: dict[str, User], role: str) -> 
     response = await client.post(LOGIN, json={"email": user.email, "password": PASSWORD})
     assert response.status_code == 200
     data = response.json()
-    assert set(data) == {"token", "user"}
+    assert set(data) == {"token", "refresh_token", "user"}
     assert data["user"] == {
         "id": user.id,
         "name": user.name,
@@ -166,7 +179,7 @@ async def test_login(client: AsyncClient, users: dict[str, User], role: str) -> 
     }
     claims = jwt.decode(data["token"], TEST_SECRET, algorithms=["HS256"])
     assert claims["sub"] == str(user.id)
-    assert 3595 <= claims["exp"] - datetime.now(UTC).timestamp() <= 3600
+    assert 295 <= claims["exp"] - datetime.now(UTC).timestamp() <= 300
 
 
 @pytest.mark.parametrize(
@@ -292,3 +305,108 @@ async def test_jwt_and_signed_photo_url(client: AsyncClient, users: dict[str, Us
     downloaded = await client.get(f"/api/v1{uploaded.json()['url']}")
     assert downloaded.status_code == 200
     assert downloaded.content == JPEG
+
+
+async def test_login_stores_only_refresh_token_hash(
+    client: AsyncClient, db: AsyncSession, users: dict[str, User]
+) -> None:
+    data = await login_tokens(client, users["worker"])
+    row = await db.scalar(select(RefreshToken).where(RefreshToken.user_id == users["worker"].id))
+    assert row is not None
+    assert row.token_hash == hash_refresh_token(data["refresh_token"]) != data["refresh_token"]
+    assert row.used_at is None and row.revoked_at is None
+    remaining = (row.expires_at - datetime.now(UTC)).total_seconds()
+    assert 14 * 86400 - 60 <= remaining <= 14 * 86400
+    claims = jwt.decode(data["token"], TEST_SECRET, algorithms=["HS256"])
+    assert claims["sid"] == str(row.family_id)
+
+
+async def test_refresh_rotates_tokens(
+    client: AsyncClient, auth_client: AsyncClient, users: dict[str, User]
+) -> None:
+    first = await login_tokens(client, users["worker"])
+    status, second = await refresh(client, first["refresh_token"])
+    assert status == 200
+    assert set(second) == {"token", "refresh_token"}
+    assert second["refresh_token"] != first["refresh_token"]
+    response = await auth_client.get("/me", headers=bearer(str(second["token"])))
+    assert response.json() == {"id": users["worker"].id}
+
+    def sid(token: object) -> str:
+        return jwt.decode(str(token), TEST_SECRET, algorithms=["HS256"])["sid"]
+
+    assert sid(second["token"]) == sid(first["token"])
+    status, third = await refresh(client, str(second["refresh_token"]))
+    assert status == 200
+
+
+async def test_refresh_reuse_revokes_family(client: AsyncClient, users: dict[str, User]) -> None:
+    first = await login_tokens(client, users["worker"])
+    other = await login_tokens(client, users["worker"])  # 다른 기기 로그인
+    status, second = await refresh(client, first["refresh_token"])
+    assert status == 200
+
+    status, body = await refresh(client, first["refresh_token"])  # 이미 쓴 토큰 재사용
+    assert status == 401
+    assert body["error"]["code"] == "UNAUTHORIZED"
+    # 같은 family 의 최신 토큰도 폐기되어 다시 로그인해야 한다
+    status, _ = await refresh(client, str(second["refresh_token"]))
+    assert status == 401
+    # 다른 로그인 세션은 영향이 없다
+    status, _ = await refresh(client, other["refresh_token"])
+    assert status == 200
+
+
+async def test_refresh_expired(
+    client: AsyncClient, db: AsyncSession, users: dict[str, User]
+) -> None:
+    data = await login_tokens(client, users["worker"])
+    await db.execute(
+        update(RefreshToken).values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
+    status, body = await refresh(client, data["refresh_token"])
+    assert status == 401
+    assert body["error"]["code"] == "UNAUTHORIZED"
+
+
+async def test_login_deletes_expired_refresh_tokens(
+    client: AsyncClient, db: AsyncSession, users: dict[str, User]
+) -> None:
+    await login_tokens(client, users["worker"])
+    await db.execute(
+        update(RefreshToken).values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
+    await login_tokens(client, users["worker"])
+    rows = (await db.scalars(select(RefreshToken))).all()
+    assert len(rows) == 1
+
+
+async def test_refresh_unknown_token(client: AsyncClient) -> None:
+    status, body = await refresh(client, "not-a-refresh-token")
+    assert status == 401
+    assert body["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize("body", [{}, {"refresh_token": ""}, {"refresh_token": 123}])
+async def test_refresh_invalid_body(client: AsyncClient, body: dict[str, object]) -> None:
+    response = await client.post(REFRESH, json=body)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_logout_revokes_refresh_token(client: AsyncClient, users: dict[str, User]) -> None:
+    data = await login_tokens(client, users["worker"])
+    other = await login_tokens(client, users["worker"])
+    response = await client.post(LOGOUT, headers=bearer(data["token"]))
+    assert response.status_code == 200
+    status, _ = await refresh(client, data["refresh_token"])
+    assert status == 401
+    status, _ = await refresh(client, other["refresh_token"])
+    assert status == 200
+
+
+@pytest.mark.parametrize("setting", ["0", "-1", "invalid"])
+def test_invalid_refresh_token_lifetime(monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+    monkeypatch.setenv("JWT_REFRESH_TOKEN_EXPIRE_DAYS", setting)
+    with pytest.raises(ValidationError, match="JWT_REFRESH_TOKEN_EXPIRE_DAYS"):
+        Settings(_env_file=None)

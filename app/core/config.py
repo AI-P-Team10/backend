@@ -35,7 +35,10 @@ class Settings(BaseSettings):
 
     # JWT 발급과 검증에 사용하는 별도의 서명 키
     JWT_SECRET: SecretStr | None = None
-    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: PositiveInt = 60
+    # Access Token 은 짧게, 만료되면 Refresh Token 으로 새로 받는다 (POST /auth/refresh)
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: PositiveInt = 5
+    # Refresh Token 유효기간. 회전할 때마다 새 토큰이 이 기간으로 다시 발급된다
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: PositiveInt = 14
 
     # VLM (Ollama). Docker로 API를 띄우면 docker-compose.yml의 값이 이 값을 덮어쓴다.
     OLLAMA_HOST: str = "http://localhost:11434"
