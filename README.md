@@ -87,7 +87,9 @@ make seed
 | 2 | `manager@a-site.kr` | 김관리 | 관리자 |
 | 3 | `worker2@a-site.kr` | 이작업 | 작업자 |
 
-Swagger에서 `POST /api/v1/auth/login`에 이메일과 비밀번호를 보내고 응답의 `token`을 복사합니다. **Authorize**에 토큰을 입력하면 보호 API에 `Authorization: Bearer <token>`이 붙습니다. 토큰은 15분 동안 유효합니다. `POST /api/v1/auth/logout`은 `200 {}`를 반환하고, 클라이언트는 보관한 토큰을 삭제합니다. 이미 발급된 토큰은 만료까지 유효합니다.
+Swagger에서 `POST /api/v1/auth/login`에 이메일과 비밀번호를 보내고 응답의 `token`을 복사합니다. **Authorize**에 토큰을 입력하면 보호 API에 `Authorization: Bearer <token>`이 붙습니다. 토큰은 기본 60분 동안 유효합니다. `POST /api/v1/auth/logout`은 `200 {}`를 반환하고, 클라이언트는 보관한 토큰을 삭제합니다. 이미 발급된 토큰은 만료까지 유효합니다.
+
+유효기간을 바꾸려면 `.env`의 `JWT_ACCESS_TOKEN_EXPIRE_MINUTES`에 양의 정수(분)를 지정합니다. 기존에 지정한 값은 기본값보다 우선합니다. 60분으로 전환하려면 기존 값을 제거하거나 `60`으로 바꾸고, 변경된 이미지로 `docker compose up -d --build api`를 실행합니다. 새로 발급한 토큰부터 적용됩니다.
 
 시드 제보: R-001(검토 중, AI 보고서 v2, 추가 정보 답변), R-002(검토 중), R-003(미확인), R-004(완료, 조치 기록)
 

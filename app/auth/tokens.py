@@ -6,7 +6,6 @@ from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 
 ALGORITHM = "HS256"
-ACCESS_TOKEN_TTL = timedelta(minutes=15)
 MAX_USER_ID = 2**31 - 1  # users.id is a PostgreSQL INTEGER.
 
 
@@ -20,8 +19,9 @@ def get_jwt_secret() -> str:
 
 
 def create_access_token(user_id: int) -> str:
+    expires_at = datetime.now(UTC) + timedelta(minutes=settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES)
     return jwt.encode(
-        {"sub": str(user_id), "exp": datetime.now(UTC) + ACCESS_TOKEN_TTL},
+        {"sub": str(user_id), "exp": expires_at},
         get_jwt_secret(),
         algorithm=ALGORITHM,
     )
