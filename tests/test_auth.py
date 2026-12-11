@@ -5,6 +5,7 @@ import jwt
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import CurrentUser, ManagerUser, WorkerUser
@@ -42,7 +43,8 @@ async def worker_only(user: WorkerUser) -> dict[str, int]:
 @pytest.fixture(autouse=True)
 def jwt_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("JWT_SECRET", TEST_SECRET)
-    monkeypatch.setattr("app.auth.tokens.settings", Settings())
+    monkeypatch.delenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", raising=False)
+    monkeypatch.setattr("app.auth.tokens.settings", Settings(_env_file=None))
 
 
 @pytest.fixture(scope="module")
@@ -106,6 +108,48 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+@pytest.mark.parametrize(("setting", "minutes"), [(None, 60), ("15", 15)])
+async def test_configured_token_expiration(
+    client: AsyncClient,
+    auth_client: AsyncClient,
+    users: dict[str, User],
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str | None,
+    minutes: int,
+) -> None:
+    if setting is not None:
+        monkeypatch.setenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", setting)
+    monkeypatch.setattr("app.auth.tokens.settings", Settings(_env_file=None))
+
+    now = datetime(2026, 12, 11, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return now
+
+    monkeypatch.setattr("app.auth.tokens.datetime", Clock)
+    token = await login_token(client, users["worker"])
+    claims = jwt.decode(token, TEST_SECRET, algorithms=["HS256"], options={"verify_exp": False})
+    expires_at = now + timedelta(minutes=minutes)
+    assert claims["exp"] == int(expires_at.timestamp())
+
+    monkeypatch.setattr(jwt.api_jwt, "datetime", Clock)
+    now = expires_at - timedelta(seconds=1)
+    assert (await auth_client.get("/me", headers=bearer(token))).status_code == 200
+    now = expires_at
+    response = await auth_client.get("/me", headers=bearer(token))
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+
+
+@pytest.mark.parametrize("setting", ["", "0", "-1", "1.5", "invalid"])
+def test_invalid_token_lifetime(monkeypatch: pytest.MonkeyPatch, setting: str) -> None:
+    monkeypatch.setenv("JWT_ACCESS_TOKEN_EXPIRE_MINUTES", setting)
+    with pytest.raises(ValidationError, match="JWT_ACCESS_TOKEN_EXPIRE_MINUTES"):
+        Settings(_env_file=None)
+
+
 @pytest.mark.parametrize("role", ["worker", "manager"])
 async def test_login(client: AsyncClient, users: dict[str, User], role: str) -> None:
     user = users[role]
@@ -122,7 +166,7 @@ async def test_login(client: AsyncClient, users: dict[str, User], role: str) -> 
     }
     claims = jwt.decode(data["token"], TEST_SECRET, algorithms=["HS256"])
     assert claims["sub"] == str(user.id)
-    assert 895 <= claims["exp"] - datetime.now(UTC).timestamp() <= 900
+    assert 3595 <= claims["exp"] - datetime.now(UTC).timestamp() <= 3600
 
 
 @pytest.mark.parametrize(
@@ -187,7 +231,7 @@ async def test_legacy_header_is_rejected(auth_client: AsyncClient, users: dict[s
 )
 async def test_invalid_token(auth_client: AsyncClient, users: dict[str, User], case: str) -> None:
     now = datetime.now(UTC)
-    claims = {"sub": str(users["worker"].id), "exp": now + timedelta(minutes=15)}
+    claims = {"sub": str(users["worker"].id), "exp": now + timedelta(minutes=60)}
     if case == "expired":
         claims["exp"] = now - timedelta(seconds=1)
     elif case == "no_sub":
