@@ -6,6 +6,7 @@ Alembic autogenerate 와 SQLAlchemy 매퍼 구성이 전체 모델을 알 수 �
 
 from app.actions.models import Action
 from app.ai_reports.models import AiReport
+from app.auth.models import RefreshToken
 from app.db.base import Base
 from app.files.models import File
 from app.info_requests.models import InfoRequest, InfoResponse
@@ -23,6 +24,7 @@ __all__ = [
     "InfoRequest",
     "InfoResponse",
     "Location",
+    "RefreshToken",
     "Report",
     "Site",
     "TimelineEvent",
